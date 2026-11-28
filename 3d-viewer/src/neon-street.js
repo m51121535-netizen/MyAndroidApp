@@ -2,6 +2,7 @@
 // Everything here — geometry, textures, signage — is authored in code,
 // not sourced from any external asset or game file.
 import * as THREE from 'three';
+import { Reflector } from 'three/addons/objects/Reflector.js';
 
 function canvasTexture(draw, w = 512, h = 512) {
   const c = document.createElement('canvas');
@@ -137,17 +138,37 @@ export function buildNeonStreetScene(THREE) {
   const root = new THREE.Group();
   root.name = 'Neon Street (demo map)';
 
-  // Road
-  const roadMat = new THREE.MeshStandardMaterial({
-    map: roadTexture(), roughness: 0.55, metalness: 0.35,
+  // Road — a real mirror-like Reflector for wet-asphalt reflections of the
+  // neon signs/buildings, with a semi-transparent texture layered on top
+  // for grime + lane markings (reflection shows through where it's clear).
+  const roadGeo = new THREE.PlaneGeometry(10, 120);
+  const road = new Reflector(roadGeo, {
+    textureWidth: 1024,
+    textureHeight: 1024,
+    color: 0x303038,
+    clipBias: 0.003,
   });
-  roadMat.map.wrapS = THREE.ClampToEdgeWrapping;
-  roadMat.map.wrapT = THREE.RepeatWrapping;
-  roadMat.map.repeat.set(1, 10);
-  const road = new THREE.Mesh(new THREE.PlaneGeometry(10, 120), roadMat);
+  road.material.transparent = false;
   road.rotation.x = -Math.PI / 2;
-  road.receiveShadow = true;
   root.add(road);
+
+  const roadOverlayTex = roadTexture();
+  roadOverlayTex.wrapS = THREE.ClampToEdgeWrapping;
+  roadOverlayTex.wrapT = THREE.RepeatWrapping;
+  roadOverlayTex.repeat.set(1, 10);
+  const roadOverlayMat = new THREE.MeshStandardMaterial({
+    map: roadOverlayTex,
+    transparent: true,
+    opacity: 0.55,
+    roughness: 0.7,
+    metalness: 0.1,
+    depthWrite: false,
+  });
+  const roadOverlay = new THREE.Mesh(roadGeo, roadOverlayMat);
+  roadOverlay.rotation.x = -Math.PI / 2;
+  roadOverlay.position.y = 0.01;
+  roadOverlay.receiveShadow = true;
+  root.add(roadOverlay);
 
   // Sidewalks
   const sideMat = new THREE.MeshStandardMaterial({ color: 0x3a3a3f, roughness: 0.9 });
@@ -201,7 +222,7 @@ export function buildNeonStreetScene(THREE) {
   for (let i = 0; i < 10; i++) {
     const side = i % 2 === 0 ? -1 : 1;
     const carMat = new THREE.MeshStandardMaterial({
-      color: carColors[i % carColors.length], roughness: 0.35, metalness: 0.6,
+      color: carColors[i % carColors.length], roughness: 0.22, metalness: 0.75,
     });
     const car = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.9, 3.6), carMat);
     car.position.set(side * 4.2, 0.55, -48 + i * 11 + (Math.random() - 0.5) * 3);

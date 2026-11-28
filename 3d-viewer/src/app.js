@@ -35,6 +35,37 @@ renderer.outputColorSpace = THREE.SRGBColorSpace;
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x101217);
 
+// A soft procedural night-sky environment map, used only so PBR materials
+// (car paint, building glass, the wet road) pick up believable specular
+// reflections — it is not shown as the background.
+function buildNightEnvironment() {
+  const c = document.createElement('canvas');
+  c.width = 256; c.height = 128;
+  const ctx = c.getContext('2d');
+  const grad = ctx.createLinearGradient(0, 0, 0, c.height);
+  grad.addColorStop(0, '#05060c');
+  grad.addColorStop(0.55, '#0c1020');
+  grad.addColorStop(0.78, '#241226');
+  grad.addColorStop(1, '#3a1830');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.globalAlpha = 0.8;
+  for (let i = 0; i < 200; i++) {
+    ctx.fillStyle = Math.random() < 0.5 ? '#9fd8ff' : '#ffd8f0';
+    ctx.fillRect(Math.random() * c.width, Math.random() * c.height * 0.5, 1, 1);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.mapping = THREE.EquirectangularReflectionMapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envMap = pmrem.fromEquirectangular(tex).texture;
+  tex.dispose();
+  pmrem.dispose();
+  return envMap;
+}
+scene.environment = buildNightEnvironment();
+scene.environmentIntensity = 0.6;
+
 const camera = new THREE.PerspectiveCamera(55, 1, 0.05, 1000);
 camera.position.set(0, 4.2, 22);
 
