@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="fa">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+<title>3D Model &amp; Map Viewer — DFF / OBJ / GLB</title>
+<link rel="stylesheet" href="style.css" />
+<script type="importmap">
+{
+  "imports": {
+    "three": "./vendor/three/build/three.module.js",
+    "three/addons/": "./vendor/three/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+  <div id="app">
+    <aside id="panel">
+      <h1>Model &amp; Map Viewer</h1>
+
+      <section>
+        <h2>Demo scene</h2>
+        <button id="btn-demo-map" class="primary">Load Neon Street (demo map)</button>
+        <button id="btn-demo-dff">Load sample .dff (format test)</button>
+      </section>
+
+      <section>
+        <h2>Load your own model</h2>
+        <label class="field">
+          <span>.dff model</span>
+          <input id="file-dff" type="file" accept=".dff" />
+        </label>
+        <label class="field">
+          <span>.txd textures (optional, multiple)</span>
+          <input id="file-txd" type="file" accept=".txd" multiple />
+        </label>
+        <label class="field">
+          <span>.obj model</span>
+          <input id="file-obj" type="file" accept=".obj" />
+        </label>
+        <label class="field">
+          <span>.mtl material (optional)</span>
+          <input id="file-mtl" type="file" accept=".mtl" />
+        </label>
+        <label class="field">
+          <span>.glb / .gltf model</span>
+          <input id="file-glb" type="file" accept=".glb,.gltf" />
+        </label>
+      </section>
+
+      <section>
+        <h2>View</h2>
+        <label class="toggle">
+          <input id="toggle-wireframe" type="checkbox" />
+          <span>Wireframe</span>
+        </label>
+        <label class="toggle">
+          <input id="toggle-grid" type="checkbox" checked />
+          <span>Ground grid</span>
+        </label>
+        <label class="toggle">
+          <input id="toggle-bloom" type="checkbox" checked />
+          <span>Neon bloom</span>
+        </label>
+        <button id="btn-frame">Frame model</button>
+      </section>
+
+      <section>
+        <h2>Render</h2>
+        <button id="btn-render" class="primary">Export high-quality render (4×)</button>
+      </section>
+
+      <section id="tree-section">
+        <h2>Parts</h2>
+        <div id="part-tree"></div>
+      </section>
+
+      <div id="status"></div>
+    </aside>
+
+    <main id="viewport">
+      <div id="hud">
+        <span id="hud-name">No model loaded</span>
+        <span id="hud-stats"></span>
+      </div>
+      <canvas id="canvas"></canvas>
+    </main>
+  </div>
+
+  <script src="vendor/rw-parser.bundle.js"></script>
+  <script type="module" src="src/app.js"></script>
+</body>
+</html>
