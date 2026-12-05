@@ -43,6 +43,23 @@
     F(tintR, 0.25f, 0.0f, 1.0f)                                                                                       \
     F(tintG, 1.00f, 0.0f, 1.0f)                                                                                       \
     F(tintB, 0.35f, 0.0f, 1.0f)                                                                                       \
+    /* ReShade ports: deband / daltonize / LUT / extra colour tools */                                               \
+    B(deband, false)                                                                                                  \
+    F(debandRange, 24.0f, 1.0f, 32.0f)                                                                                \
+    I(debandIter, 1, 1, 4)                                                                                            \
+    F(debandT1, 0.007f, 0.0f, 0.1f)                                                                                   \
+    F(debandT2, 0.04f, 0.0f, 0.5f)                                                                                    \
+    B(dalton, false)                                                                                                  \
+    I(daltonType, 0, 0, 2)                                                                                            \
+    B(lut, false)                                                                                                     \
+    F(lutChroma, 1.0f, 0.0f, 1.0f)                                                                                    \
+    F(lutLuma, 1.0f, 0.0f, 1.0f)                                                                                      \
+    F(vibrance, 0.0f, -1.0f, 1.0f)                                                                                    \
+    F(lift, 0.0f, -0.2f, 0.2f)                                                                                        \
+    F(gammaLgg, 1.0f, 0.5f, 1.8f)                                                                                     \
+    F(gain, 1.0f, 0.5f, 1.6f)                                                                                         \
+    F(levelBlack, 0.0f, 0.0f, 0.4f)                                                                                   \
+    F(levelWhite, 1.0f, 0.6f, 1.0f)                                                                                   \
     /* look */                                                                                                        \
     B(vignette, true)                                                                                                 \
     F(vigStrength, 0.35f, 0.0f, 1.0f)                                                                                 \
@@ -57,10 +74,15 @@
     B(hudProtect, true)                                                                                               \
     B(protRadar, true)                                                                                                \
     B(protStats, true)                                                                                                \
-    B(protTouch, false)                                                                                               \
+    B(protTouch, true)                                                                                               \
     /* interface */                                                                                                   \
     F(uiOpacity, 0.94f, 0.5f, 1.0f)                                                                                   \
-    B(showPerf, false)
+    B(showPerf, false)                                                                                                \
+    /* protected rectangles, fractions of the screen, top-left origin */                                              \
+    F(radX0, 0.000f, 0.0f, 1.0f) F(radY0, 0.000f, 0.0f, 1.0f) F(radX1, 0.200f, 0.0f, 1.0f) F(radY1, 0.330f, 0.0f, 1.0f) \
+    F(stX0, 0.800f, 0.0f, 1.0f) F(stY0, 0.000f, 0.0f, 1.0f) F(stX1, 1.000f, 0.0f, 1.0f) F(stY1, 0.310f, 0.0f, 1.0f)     \
+    F(trX0, 0.790f, 0.0f, 1.0f) F(trY0, 0.270f, 0.0f, 1.0f) F(trX1, 1.000f, 0.0f, 1.0f) F(trY1, 1.000f, 0.0f, 1.0f)     \
+    F(tlX0, 0.000f, 0.0f, 1.0f) F(tlY0, 0.740f, 0.0f, 1.0f) F(tlX1, 0.210f, 0.0f, 1.0f) F(tlY1, 1.000f, 0.0f, 1.0f)
 
 namespace Settings {
 

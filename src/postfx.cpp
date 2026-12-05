@@ -5,12 +5,17 @@
 #include <mod/amlmod.h>
 #include <mod/logger.h>
 
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_ONLY_PNG
+#include <mod/thirdparty/stb/stb_image.h>
+
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
 #include <GLES2/gl2ext.h>
 
 #include <dlfcn.h>
 #include <math.h>
+#include <stdio.h>
 #include <mutex>
 #include <string.h>
 #include <time.h>
@@ -82,6 +87,12 @@ uniform vec4 uGrade2; // x hue(rad), y gamma, z shadow lift, w tonemap
 uniform vec4 uTint;   // rgb colour, a amount
 uniform vec4 uLook;   // x vignette, y radius, z softness, w grain
 uniform vec4 uMisc;   // x scanlines, y aspect, z grade on, w unused
+uniform sampler2D uLutTex;
+uniform vec4 uDeb;    // x range, y iterations, z std-dev threshold, w weber threshold
+uniform vec4 uOn;     // x deband, y daltonize type+1 (0=off), z lut on, w unused
+uniform vec4 uLutAmt; // x chroma, y luma
+uniform vec4 uCol;    // x vibrance, y lift, z gamma, w gain
+uniform vec4 uLvl;    // x black point, y white point
 uniform float uRectCount;
 uniform vec4 uRects[8]; // x0,y0,x1,y1 in GL uv (origin bottom-left)
 
@@ -99,6 +110,77 @@ float vnoise(vec2 p) {
     f = f * f * (3.0 - 2.0 * f);
     return mix(mix(hash12(i), hash12(i + vec2(1.0, 0.0)), f.x),
                mix(hash12(i + vec2(0.0, 1.0)), hash12(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+
+
+// ---- ReShade ports -----------------------------------------------------------------------------------------------
+float permute(float x) { return mod((34.0 * x + 1.0) * x, 289.0); }
+float rand41(float x) { return fract(x / 41.0); }
+
+// Deband (algorithm by haasn, adapted for ReShade by JPulowski): chroma-based flat-region detection, then
+// replacement by the average of four samples taken around the pixel.
+vec3 deband(vec2 uv, vec3 ori) {
+    vec3 m = vec3(uv + 1.0, fract(uTime) + 1.0);
+    float h = permute(permute(permute(m.x) + m.y) + m.z);
+    float dir = rand41(permute(h)) * 6.2831853;
+    vec2 o = vec2(cos(dir), sin(dir));
+    vec2 pt = vec2(0.0);
+    for (int i = 1; i <= 4; i++) {
+        if (float(i) > uDeb.y) break;
+        pt = rand41(h) * uDeb.x * float(i) * uTexel;
+        h = permute(h);
+    }
+    vec3 r0 = scene(uv + pt * o);
+    vec3 r1 = scene(uv - pt * o);
+    vec3 r2 = scene(uv + pt * vec2(-o.y, o.x));
+    vec3 r3 = scene(uv + pt * vec2(o.y, -o.x));
+    vec3 mean = (ori + r0 + r1 + r2 + r3) * 0.2;
+    vec3 k = abs(ori - mean) + abs(r0 - mean) + abs(r1 - mean) + abs(r2 - mean) + abs(r3 - mean);
+    k = k * 0.2 / max(mean, vec3(0.0001));
+    vec3 d0 = r0 - ori, d1 = r1 - ori, d2 = r2 - ori, d3 = r3 - ori;
+    vec3 sd = sqrt((d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3) * 0.25);
+    vec3 outc = (r0 + r1 + r2 + r3) * 0.25;
+    bool isFlat = all(lessThanEqual(k, vec3(uDeb.w * uDeb.y))) && all(lessThanEqual(sd, vec3(uDeb.z * uDeb.y)));
+    if (!isFlat) return ori;
+    // ordered dither as in the original
+    float grid = fract(dot(uv, (vec2(1.0) / uTexel) * vec2(1.0 / 16.0, 10.0 / 36.0) + 0.25));
+    float shift = 0.25 / 255.0;
+    vec3 s = mix(2.0 * vec3(shift, -shift, shift), -2.0 * vec3(shift, -shift, shift), grid);
+    return outc + s;
+}
+
+// Daltonize (LMS algorithm from daltonize.org, ported to ReShade by IDDQD / crosire)
+vec3 daltonize(vec3 c, float type) {
+    float L = 17.8824 * c.r + 43.5161 * c.g + 4.11935 * c.b;
+    float M = 3.45565 * c.r + 27.1554 * c.g + 3.86714 * c.b;
+    float S = 0.0299566 * c.r + 0.184309 * c.g + 1.46709 * c.b;
+    float l, mm, s;
+    if (type < 1.5)      { l = 2.02344 * M - 2.52581 * S; mm = M; s = S; }
+    else if (type < 2.5) { l = L; mm = 0.494207 * L + 1.24827 * S; s = S; }
+    else                 { l = L; mm = M; s = -0.395913 * L + 0.801109 * M; }
+    vec3 e;
+    e.r = 0.0809444479 * l - 0.130504409 * mm + 0.116721066 * s;
+    e.g = -0.0102485335 * l + 0.0540193266 * mm - 0.113614708 * s;
+    e.b = -0.000365296938 * l - 0.00412161469 * mm + 0.693511405 * s;
+    e = c - e;
+    vec3 corr = vec3(0.0, e.r * 0.7 + e.g, e.r * 0.7 + e.b);
+    return c + corr;
+}
+
+// LUT (Marty McFly's strip layout: 32 tiles of 32x32 in a 1024x32 texture)
+vec3 applyLut(vec3 c) {
+    c = clamp(c, 0.0, 1.0);
+    const float tile = 32.0;
+    const float amount = 32.0;
+    vec2 texel = vec2(1.0 / (tile * amount), 1.0 / tile);
+    vec3 lc = vec3((c.xy * tile - c.xy + 0.5) * texel, c.z * tile - c.z);
+    float lf = fract(lc.z);
+    lc.x += (lc.z - lf) * texel.y;
+    vec3 a = texture2D(uLutTex, lc.xy).rgb;
+    vec3 b = texture2D(uLutTex, vec2(lc.x + texel.y, lc.y)).rgb;
+    vec3 lut = mix(a, b, lf);
+    float lc0 = length(c) + 0.00001, ll = length(lut) + 0.00001;
+    return mix(c / lc0, lut / ll, uLutAmt.x) * mix(lc0, ll, uLutAmt.y);
 }
 
 // edge-directed blur: a small FXAA-style filter
@@ -125,6 +207,7 @@ void main() {
     vec2 uv = vUV;
     vec3 orig = scene(uv);
     vec3 c = orig;
+    if (uOn.x > 0.5) { c = deband(uv, c); }
 
     // chromatic aberration: red and blue drift apart towards the screen corners
     if (uFx.z > 0.0) {
@@ -174,11 +257,18 @@ void main() {
             c = (c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14) / 0.804;
         }
         c = clamp(c, 0.0, 1.0);
+        c = clamp((c - uLvl.x) / max(uLvl.y - uLvl.x, 0.01), 0.0, 1.0);
         c = c * (1.0 - uGrade2.z) + uGrade2.z;
         c = pow(c, vec3(1.0 / uGrade2.y));
         c = (c - 0.5) * uGrade.y + 0.5 + uGrade.z;
         float l = luma(c);
         c = mix(vec3(l), c, uGrade.w);
+        if (uCol.x != 0.0) { // vibrance: boost muted colours more than saturated ones
+            float mx = max(c.r, max(c.g, c.b));
+            float sat = mx - min(c.r, min(c.g, c.b));
+            c = mix(vec3(luma(c)), c, 1.0 + uCol.x * (1.0 - sat));
+        }
+        c = pow(clamp(c * uCol.w + uCol.y, 0.0, 1.0), vec3(1.0 / uCol.z)); // lift / gamma / gain
         float cs = cos(uGrade2.x);
         float sn = sin(uGrade2.x);
         vec3 k = vec3(0.57735);
@@ -189,6 +279,9 @@ void main() {
         vec3 tinted = c * (uTint.rgb / max(luma(uTint.rgb), 0.05));
         c = mix(c, tinted, uTint.a);
     }
+
+    if (uOn.y > 0.5) c = daltonize(clamp(c, 0.0, 1.0), uOn.y);
+    if (uOn.z > 0.5) c = applyLut(c);
 
     if (uLook.x > 0.0) {
         float dist = length((uv - 0.5) * vec2(uMisc.y, 1.0));
@@ -227,12 +320,14 @@ struct Program {
     GLuint id = 0;
     GLint uTex = -1, uScene = -1, uBlur = -1, uTexel = -1, uDir = -1, uTime = -1;
     GLint uFx = -1, uBloom = -1, uTilt = -1, uGrade = -1, uGrade2 = -1, uTint = -1, uLook = -1, uMisc = -1;
-    GLint uRectCount = -1, uRects = -1;
+    GLint uRectCount = -1, uRects = -1, uLutTex = -1, uDeb = -1, uOn = -1, uLutAmt = -1, uCol = -1, uLvl = -1;
 };
 
 Program g_down, g_blur, g_comp;
 GLuint g_vbo = 0;
 GLuint g_sceneTex = 0, g_blurTex[2] = {0, 0};
+GLuint g_lutTex = 0;
+bool g_lutIsCustom = false;
 GLuint g_blurFbo[2] = {0, 0};
 int g_w = 0, g_h = 0, g_bw = 0, g_bh = 0;
 bool g_glReady = false;
@@ -300,7 +395,7 @@ bool Build(Program &p, const char *fragSrc) {
 #define U(field, name) p.field = glGetUniformLocation(p.id, name);
     U(uTex, "uTex") U(uScene, "uScene") U(uBlur, "uBlur") U(uTexel, "uTexel") U(uDir, "uDir") U(uTime, "uTime")
     U(uFx, "uFx") U(uBloom, "uBloom") U(uTilt, "uTilt") U(uGrade, "uGrade") U(uGrade2, "uGrade2")
-    U(uTint, "uTint") U(uLook, "uLook") U(uMisc, "uMisc") U(uRectCount, "uRectCount") U(uRects, "uRects[0]")
+    U(uTint, "uTint") U(uLook, "uLook") U(uMisc, "uMisc") U(uLutTex, "uLutTex") U(uDeb, "uDeb") U(uOn, "uOn") U(uLutAmt, "uLutAmt") U(uCol, "uCol") U(uLvl, "uLvl") U(uRectCount, "uRectCount") U(uRects, "uRects[0]")
 #undef U
     return true;
 }
@@ -348,6 +443,44 @@ bool CreateTargets(int w, int h) {
     return true;
 }
 
+
+// 1024x32 strip, 32 tiles. Default is an identity LUT; a PNG at <AML config>/MOJFX_lut.png (ReShade "lut.png" format) replaces it.
+void BuildLut() {
+    unsigned char *pixels = nullptr;
+    static unsigned char identity[1024 * 32 * 3];
+    int w = 1024, h = 32, comp = 3;
+    char path[600];
+    const char *dir = aml ? aml->GetConfigPath() : nullptr;
+    snprintf(path, sizeof(path), "%s/MOJFX_lut.png", dir ? dir : ".");
+    pixels = stbi_load(path, &w, &h, &comp, 3);
+    if (pixels && (w != 1024 || h != 32)) {
+        logger->Error("MOJFX_lut.png must be 1024x32 (got %dx%d); using identity LUT", w, h);
+        stbi_image_free(pixels);
+        pixels = nullptr;
+    }
+    g_lutIsCustom = pixels != nullptr;
+    if (!pixels) {
+        for (int y = 0; y < 32; y++)
+            for (int x = 0; x < 1024; x++) {
+                unsigned char *p = identity + (y * 1024 + x) * 3;
+                p[0] = (unsigned char)((x % 32) * 255 / 31);
+                p[1] = (unsigned char)(y * 255 / 31);
+                p[2] = (unsigned char)((x / 32) * 255 / 31);
+            }
+    }
+    glGenTextures(1, &g_lutTex);
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, g_lutTex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 1024, 32, 0, GL_RGB, GL_UNSIGNED_BYTE, pixels ? pixels : identity);
+    if (pixels) stbi_image_free(pixels);
+    logger->Info("LUT: %s", g_lutIsCustom ? "custom MOJFX_lut.png" : "identity");
+}
+
 bool InitGL() {
     GLint alphaBits = 8;
     glGetIntegerv(GL_ALPHA_BITS, &alphaBits);
@@ -355,6 +488,8 @@ bool InitGL() {
 
     if (!Build(g_down, kDownSrc) || !Build(g_blur, kBlurSrc) || !Build(g_comp, kCompositeSrc))
         return false;
+
+    BuildLut();
 
     const float quad[8] = {-1, -1, 1, -1, -1, 1, 1, 1};
     glGenBuffers(1, &g_vbo);
@@ -371,6 +506,7 @@ void ResetGL() { // the EGL context changed: every old object is gone with it
     g_down = g_blur = g_comp = Program();
     g_vbo = 0;
     g_sceneTex = 0;
+    g_lutTex = 0;
     g_blurTex[0] = g_blurTex[1] = 0;
     g_blurFbo[0] = g_blurFbo[1] = 0;
     g_w = g_h = 0;
@@ -383,7 +519,7 @@ void ResetGL() { // the EGL context changed: every old object is gone with it
 // ---------------------------------------------------------------------------------------------------------------
 
 struct SavedState {
-    GLint program, arrayBuf, elemBuf, fbo, activeTex, tex0, tex1, vao;
+    GLint program, arrayBuf, elemBuf, fbo, activeTex, tex0, tex1, tex2, vao;
     GLint viewport[4];
     GLboolean colorMask[4];
     GLboolean scissor, blend, depth, cull, stencil, dither, polyOffset;
@@ -402,6 +538,8 @@ void Save(SavedState &s) {
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &s.tex0);
     glActiveTexture(GL_TEXTURE1);
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &s.tex1);
+    glActiveTexture(GL_TEXTURE2);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &s.tex2);
     glGetIntegerv(GL_VIEWPORT, s.viewport);
     glGetBooleanv(GL_COLOR_WRITEMASK, s.colorMask);
     s.scissor = glIsEnabled(GL_SCISSOR_TEST);
@@ -439,6 +577,8 @@ void Restore(const SavedState &s) {
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, (GLuint)s.elemBuf);
     if (g_hasVao) p_glBindVertexArrayOES((GLuint)s.vao);
 
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, (GLuint)s.tex2);
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, (GLuint)s.tex1);
     glActiveTexture(GL_TEXTURE0);
@@ -530,6 +670,8 @@ void RunPasses(int w, int h) {
     Bind(GL_TEXTURE1, blurResult);
     glUniform1i(g_comp.uScene, 0);
     glUniform1i(g_comp.uBlur, 1);
+    Bind(GL_TEXTURE2, g_lutTex);
+    glUniform1i(g_comp.uLutTex, 2);
     glUniform2f(g_comp.uTexel, 1.0f / w, 1.0f / h);
     glUniform1f(g_comp.uTime, (float)(NowMs() * 0.001));
 
@@ -543,6 +685,12 @@ void RunPasses(int w, int h) {
     glUniform4f(g_comp.uTint, s.tintR, s.tintG, s.tintB, s.tintAmount);
     glUniform4f(g_comp.uLook, s.vignette ? s.vigStrength : 0.0f, s.vigRadius, s.vigSoft, s.grain ? s.grainAmount : 0.0f);
     glUniform4f(g_comp.uMisc, s.scan ? s.scanStrength : 0.0f, (float)w / (float)h, s.grade ? 1.0f : 0.0f, 0.0f);
+
+    glUniform4f(g_comp.uDeb, s.debandRange, (float)s.debandIter, s.debandT1, s.debandT2);
+    glUniform4f(g_comp.uOn, s.deband ? 1.0f : 0.0f, s.dalton ? (float)(s.daltonType + 1) : 0.0f, s.lut ? 1.0f : 0.0f, 0.0f);
+    glUniform4f(g_comp.uLutAmt, s.lutChroma, s.lutLuma, 0.0f, 0.0f);
+    glUniform4f(g_comp.uCol, s.vibrance, s.lift, s.gammaLgg, s.gain);
+    glUniform4f(g_comp.uLvl, s.levelBlack, s.levelWhite, 0.0f, 0.0f);
 
     float rects[8 * 4] = {0};
     int count = 0;

@@ -31,7 +31,8 @@ int g_page = 0;
 float g_scale = 1.0f;
 ImVec2 g_btnPos(-1, -1);
 bool g_btnDragging = false;
-ImVec2 g_menuPos, g_menuSize, g_btnRectMin, g_btnRectMax;
+ImVec2 g_menuPos, g_menuSize, g_btnRectMin, g_btnRectMax, g_perfPos, g_perfSize;
+bool g_havePerf = false;
 bool g_haveMenuRect = false;
 int g_saveFlash = 0;
 
@@ -145,6 +146,27 @@ void PageGraphics(Settings::Data &s) {
         SliderI("Blur passes", &s.blurPasses, Settings::Lo_blurPasses, Settings::Hi_blurPasses);
     }
 
+    SectionTitle("RESHADE PORTS", kGreen);
+    Toggle("Deband (haasn / JPulowski)", &s.deband);
+    if (s.deband) {
+        SL(debandRange, "Radius");
+        SliderI("Iterations", &s.debandIter, Settings::Lo_debandIter, Settings::Hi_debandIter);
+        SL(debandT1, "Std-dev threshold");
+        SL(debandT2, "Weber threshold");
+    }
+    Toggle("Daltonize (colour-blind correction)", &s.dalton);
+    if (s.dalton) {
+        static const char *types[] = {"Protanopia", "Deuteranopia", "Tritanopia"};
+        ImGui::SetNextItemWidth(-1);
+        ImGui::Combo("##dtype", &s.daltonType, types, 3);
+    }
+    Toggle("LUT colour lookup", &s.lut);
+    if (s.lut) {
+        SL(lutChroma, "LUT chroma amount");
+        SL(lutLuma, "LUT luma amount");
+        ImGui::TextColored(A(kText, 0.6f), "Default LUT is neutral. Put a 1024x32 PNG named MOJFX_lut.png in the AML config folder to use your own.");
+    }
+
     SectionTitle("LENS", kPurple);
     Toggle("Tilt-shift (miniature depth of field)", &s.tilt);
     if (s.tilt) {
@@ -169,6 +191,12 @@ void PageColor(Settings::Data &s) {
         SL(hue, "Hue shift");
         SL(gamma, "Gamma");
         SL(shadowLift, "Shadow lift");
+        SL(vibrance, "Vibrance");
+        SL(lift, "Lift");
+        SL(gammaLgg, "Gamma (LGG)");
+        SL(gain, "Gain");
+        SL(levelBlack, "Levels: black point");
+        SL(levelWhite, "Levels: white point");
         ImGui::TextUnformatted("Tonemapper");
         ImGui::SetNextItemWidth(-1);
         ImGui::Combo("##tonemap", &s.tonemap, kTonemap, 3);
@@ -233,6 +261,21 @@ void PageHud(Settings::Data &s) {
         Toggle("Radar / minimap area", &s.protRadar);
         Toggle("Stats area (money, health, wanted)", &s.protStats);
         Toggle("Touch-control areas", &s.protTouch);
+        ImGui::TextColored(A(kText, 0.7f), "Adjust the rectangles (fractions of the screen, from the top-left).");
+        struct R { const char *name; float *v[4]; } rs[] = {
+            {"Radar", {&s.radX0, &s.radY0, &s.radX1, &s.radY1}},
+            {"Stats", {&s.stX0, &s.stY0, &s.stX1, &s.stY1}},
+            {"Touch right", {&s.trX0, &s.trY0, &s.trX1, &s.trY1}},
+            {"Touch left", {&s.tlX0, &s.tlY0, &s.tlX1, &s.tlY1}}};
+        for (auto &r : rs) {
+            if (ImGui::TreeNode(r.name)) {
+                Slider("Left", r.v[0], 0, 1);
+                Slider("Top", r.v[1], 0, 1);
+                Slider("Right", r.v[2], 0, 1);
+                Slider("Bottom", r.v[3], 0, 1);
+                ImGui::TreePop();
+            }
+        }
     }
 }
 
@@ -270,6 +313,9 @@ void DrawPerfOverlay() {
         ImGui::TextColored(kBlue, "%.1f ms", st.frameMs);
         ImGui::SameLine();
         ImGui::TextColored(kPurple, "fx %.2f", st.fxMs);
+        g_perfPos = ImGui::GetWindowPos();
+        g_perfSize = ImGui::GetWindowSize();
+        g_havePerf = true;
     }
     ImGui::End();
 }
@@ -395,6 +441,7 @@ void Draw() {
     if (DrawLauncher()) g_open = !g_open;
     g_haveMenuRect = false;
     if (g_open) DrawMenu(s);
+    g_havePerf = false;
     if (s.showPerf) DrawPerfOverlay();
 
     // publish protected rectangles (normalised, top-left origin)
@@ -405,13 +452,13 @@ void Draw() {
     };
     add(g_btnRectMin.x / W, g_btnRectMin.y / H, g_btnRectMax.x / W, g_btnRectMax.y / H); // launcher
     if (g_haveMenuRect) add(g_menuPos.x / W, g_menuPos.y / H, (g_menuPos.x + g_menuSize.x) / W, (g_menuPos.y + g_menuSize.y) / H);
+    if (g_havePerf) add(g_perfPos.x / W, g_perfPos.y / H, (g_perfPos.x + g_perfSize.x) / W, (g_perfPos.y + g_perfSize.y) / H);
     if (s.hudProtect) {
-        // Default HUD positions are estimates for the stock layout; adjust here if your layout differs.
-        if (s.protRadar) add(0.015f, 0.66f, 0.215f, 0.985f);
-        if (s.protStats) add(0.70f, 0.0f, 1.0f, 0.30f);
+        if (s.protRadar) add(s.radX0, s.radY0, s.radX1, s.radY1);
+        if (s.protStats) add(s.stX0, s.stY0, s.stX1, s.stY1);
         if (s.protTouch) {
-            add(0.0f, 0.55f, 0.25f, 1.0f);  // movement stick area
-            add(0.75f, 0.45f, 1.0f, 1.0f);  // action buttons area
+            add(s.trX0, s.trY0, s.trX1, s.trY1);
+            add(s.tlX0, s.tlY0, s.tlX1, s.tlY1);
         }
     }
     PostFx::SetProtectedRects(r, n);

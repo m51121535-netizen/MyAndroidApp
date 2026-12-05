@@ -4,6 +4,7 @@
 #include <mod/logger.h>
 
 #include <algorithm>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,12 +29,9 @@ void Defaults() {
 void ApplyPreset(int preset) {
     const Data keep = g;
     Defaults();
-    g.hudProtect = keep.hudProtect;
-    g.protRadar = keep.protRadar;
-    g.protStats = keep.protStats;
-    g.protTouch = keep.protTouch;
-    g.uiOpacity = keep.uiOpacity;
-    g.showPerf = keep.showPerf;
+    // everything from hudProtect to the end of the struct (HUD protector, interface, rectangles) is kept
+    const size_t tail = offsetof(Data, hudProtect);
+    memcpy(reinterpret_cast<char *>(&g) + tail, reinterpret_cast<const char *>(&keep) + tail, sizeof(Data) - tail);
 
     switch (preset) {
     case PRESET_BALANCED:
