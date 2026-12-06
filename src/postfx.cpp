@@ -750,8 +750,8 @@ void ApplyFrame(EGLDisplay dpy, EGLSurface surf) {
         glGetIntegerv(GL_STENCIL_BITS, &st);
         if (d <= 0 && saved.fbo != 0) {
             glGetError();
-            glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_FRAMEBUFFER_ATTACHMENT_DEPTH_SIZE, &d);
-            glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_FRAMEBUFFER_ATTACHMENT_STENCIL_SIZE, &st);
+            glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, 0x8212, &d);
+            glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, 0x8213, &st);
             if (glGetError() != GL_NO_ERROR) d = st = 0;
         }
         g_srcDepth = d;
