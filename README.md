@@ -1,4 +1,4 @@
-# AQA-MOJ v5 (libMOJFX)
+# AQA-MOJ v6 (libMOJFX)
 
 AML plugin for GTA San Andreas Android: post-processing graphics (FXAA, sharpen, bloom, glow, tilt-shift,
 lens dirt, chromatic aberration, colour grade/tonemap/tint, vignette, grain, dither, scanlines), presets,

@@ -1,5 +1,5 @@
 #pragma once
-// AQA-MOJ v5 menu: neon theme (phosphor green, light blue, neon purple on dark violet).
+// AQA-MOJ v6 menu: neon theme (phosphor green, light blue, neon purple on dark violet).
 namespace Ui {
 // ImGui render callback (render thread). Draws launcher + menu and publishes the HUD-protect rectangles.
 void Draw();

@@ -20,7 +20,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp libs/arm64-v8a/libMOJFX.so libMOJFX-v5-64bit-arm64-v8a.so
-          cp libs/armeabi-v7a/libMOJFX.so libMOJFX-v5-32bit-armeabi-v7a.so
-          gh release create "build-${{ github.run_number }}" libMOJFX-v5-64bit-arm64-v8a.so libMOJFX-v5-32bit-armeabi-v7a.so \
-            --title "AQA-MOJ v5 build ${{ github.run_number }}" --notes "libMOJFX: 32-bit and 64-bit" --target "${{ github.sha }}"
+          cp libs/arm64-v8a/libMOJFX.so libMOJFX-v6-64bit-arm64-v8a.so
+          cp libs/armeabi-v7a/libMOJFX.so libMOJFX-v6-32bit-armeabi-v7a.so
+          gh release create "build-${{ github.run_number }}" libMOJFX-v6-64bit-arm64-v8a.so libMOJFX-v6-32bit-armeabi-v7a.so \
+            --title "AQA-MOJ v6 build ${{ github.run_number }}" --notes "libMOJFX: 32-bit and 64-bit" --target "${{ github.sha }}"

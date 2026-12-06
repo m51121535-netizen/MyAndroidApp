@@ -1,6 +1,8 @@
 #include "postfx.h"
 
 #include "gamedata.h"
+#include <plugin-sdk/game_sa/base/Timer.h>
+#include <plugin-sdk/game_sa/entity/PlayerPed.h>
 #include "mojlog.h"
 #include "settings.h"
 #include "shaders.h"
@@ -130,6 +132,7 @@ Target g_expT[2];        // 1x1 ping-pong
 int g_expCur = 0;
 GLuint g_depthTex = 0, g_depthFbo = 0;
 int g_w = 0, g_h = 0;
+double g_pauseUntil = 0;
 int g_srcDepth = 0, g_srcStencil = 0, g_frames = 0, g_depthRetry = 0;
 bool g_camSeen = false;
 bool g_glReady = false, g_failed = false, g_hasAlpha = true, g_depthOk = false, g_depthTried = false, g_es3 = false;
@@ -732,12 +735,22 @@ void ApplyFrame(EGLDisplay dpy, EGLSurface surf) {
     g_stats.active = false;
     if (!s.masterOn || g_failed) return;
 
-    // Loading screens / menus: no camera yet, nothing to process. Waiting also keeps the loading screen untouched.
+    // Loading screens and menus: the game has no player yet. Doing nothing here keeps the loading screen untouched
+    // (running the whole pipeline on every loading frame stalls weak GPUs).
     g_frames++;
     {
+        static double s_okSince = 0;
+        const double now = NowMs();
+        bool inGame = false;
         const GameData::Cam c = GameData::Read();
-        if (c.valid) g_camSeen = true;
-        if (!c.valid && !g_camSeen && g_frames < 5400) return;
+        if (c.valid && CTimer::m_snTimeInMilliseconds > 3000) {
+            CPlayerPed *p = FindPlayerPed(-1);
+            inGame = p != nullptr;
+        }
+        if (!inGame) { s_okSince = 0; return; }
+        if (s_okSince == 0) s_okSince = now;
+        if (now - s_okSince < 2500.0) return; // let the first in-game frames settle
+        if (now < g_pauseUntil) return;       // protection after a very slow frame
     }
 
     Saved saved;
@@ -801,6 +814,7 @@ void ApplyFrame(EGLDisplay dpy, EGLSurface surf) {
 
     const double t0 = NowMs();
     RunPasses(w, h, (GLuint)saved.fbo);
+    if (NowMs() - t0 > 400.0) { g_pauseUntil = NowMs() + 15000.0; LOGE("frame took %.0f ms, effects paused 15 s", NowMs() - t0); }
     g_stats.fxMs = (float)(NowMs() - t0);
     g_stats.active = true;
     g_stats.width = w;
