@@ -1,13 +1,11 @@
 #include "postfx.h"
 
+#include "gamedata.h"
 #include "settings.h"
+#include "shaders.h"
 
 #include <mod/amlmod.h>
 #include <mod/logger.h>
-
-#define STB_IMAGE_IMPLEMENTATION
-#define STBI_ONLY_PNG
-#include <mod/thirdparty/stb/stb_image.h>
 
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
@@ -15,334 +13,28 @@
 
 #include <dlfcn.h>
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
-#include <mutex>
 #include <string.h>
+#include <string>
 #include <time.h>
+#include <unordered_map>
 
 namespace PostFx {
 namespace {
 
-// ---------------------------------------------------------------------------------------------------------------
-// Shaders (GLSL ES 1.00). Written for this project.
-// ---------------------------------------------------------------------------------------------------------------
+// ES 3.0 tokens (only used when the context offers them)
+constexpr GLenum kReadFb = 0x8CA8, kDrawFb = 0x8CA9;
+constexpr GLenum kDepth16 = 0x81A5, kDepth24 = 0x81A6, kDepth24Stencil8 = 0x88F0, kDepthStencil = 0x84F9;
+constexpr GLenum kUInt248 = 0x84FA, kDepthStencilAtt = 0x821A;
+constexpr GLbitfield kDepthBit = 0x00000100;
 
-const char *kVertexSrc = R"(
-attribute vec2 aPos;
-varying vec2 vUV;
-void main() {
-    vUV = aPos * 0.5 + 0.5;
-    gl_Position = vec4(aPos, 0.0, 1.0);
-}
-)";
-
-const char *kPrecision = R"(
-#ifdef GL_FRAGMENT_PRECISION_HIGH
-precision highp float;
-#else
-precision mediump float;
-#endif
-)";
-
-// 4x4 box downsample (four bilinear taps at +-1 source texel)
-const char *kDownSrc = R"(
-varying vec2 vUV;
-uniform sampler2D uTex;
-uniform vec2 uTexel;
-void main() {
-    vec3 c = texture2D(uTex, vUV + uTexel * vec2(-1.0, -1.0)).rgb
-           + texture2D(uTex, vUV + uTexel * vec2( 1.0, -1.0)).rgb
-           + texture2D(uTex, vUV + uTexel * vec2(-1.0,  1.0)).rgb
-           + texture2D(uTex, vUV + uTexel * vec2( 1.0,  1.0)).rgb;
-    gl_FragColor = vec4(c * 0.25, 1.0);
-}
-)";
-
-// 9-tap gaussian written as 5 bilinear taps, one direction per pass
-const char *kBlurSrc = R"(
-varying vec2 vUV;
-uniform sampler2D uTex;
-uniform vec2 uDir;
-void main() {
-    vec3 c = texture2D(uTex, vUV).rgb * 0.227027;
-    vec2 o1 = uDir * 1.384615;
-    vec2 o2 = uDir * 3.230769;
-    c += (texture2D(uTex, vUV + o1).rgb + texture2D(uTex, vUV - o1).rgb) * 0.316216;
-    c += (texture2D(uTex, vUV + o2).rgb + texture2D(uTex, vUV - o2).rgb) * 0.070270;
-    gl_FragColor = vec4(c, 1.0);
-}
-)";
-
-const char *kCompositeSrc = R"(
-varying vec2 vUV;
-uniform sampler2D uScene;
-uniform sampler2D uBlur;
-uniform vec2 uTexel;
-uniform float uTime;
-uniform vec4 uFx;     // x fxaa, y sharpen, z chroma, w dither
-uniform vec4 uBloom;  // x intensity, y threshold, z saturation, w glow
-uniform vec4 uTilt;   // x blur, y focus, z width, w dirt
-uniform vec4 uGrade;  // x exposure(EV), y contrast, z brightness, w saturation
-uniform vec4 uGrade2; // x hue(rad), y gamma, z shadow lift, w tonemap
-uniform vec4 uTint;   // rgb colour, a amount
-uniform vec4 uLook;   // x vignette, y radius, z softness, w grain
-uniform vec4 uMisc;   // x scanlines, y aspect, z grade on, w unused
-uniform sampler2D uLutTex;
-uniform vec4 uDeb;    // x range, y iterations, z std-dev threshold, w weber threshold
-uniform vec4 uOn;     // x deband, y daltonize type+1 (0=off), z lut on, w unused
-uniform vec4 uLutAmt; // x chroma, y luma
-uniform vec4 uCol;    // x vibrance, y lift, z gamma, w gain
-uniform vec4 uLvl;    // x black point, y white point
-uniform float uRectCount;
-uniform vec4 uRects[8]; // x0,y0,x1,y1 in GL uv (origin bottom-left)
-
-float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
-vec3 scene(vec2 uv) { return texture2D(uScene, uv).rgb; }
-
-float hash12(vec2 p) {
-    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
-    p3 += dot(p3, p3.yzx + 33.33);
-    return fract((p3.x + p3.y) * p3.z);
-}
-float vnoise(vec2 p) {
-    vec2 i = floor(p);
-    vec2 f = fract(p);
-    f = f * f * (3.0 - 2.0 * f);
-    return mix(mix(hash12(i), hash12(i + vec2(1.0, 0.0)), f.x),
-               mix(hash12(i + vec2(0.0, 1.0)), hash12(i + vec2(1.0, 1.0)), f.x), f.y);
-}
-
-
-// ---- ReShade ports -----------------------------------------------------------------------------------------------
-float permute(float x) { return mod((34.0 * x + 1.0) * x, 289.0); }
-float rand41(float x) { return fract(x / 41.0); }
-
-// Deband (algorithm by haasn, adapted for ReShade by JPulowski): chroma-based flat-region detection, then
-// replacement by the average of four samples taken around the pixel.
-vec3 deband(vec2 uv, vec3 ori) {
-    vec3 m = vec3(uv + 1.0, fract(uTime) + 1.0);
-    float h = permute(permute(permute(m.x) + m.y) + m.z);
-    float dir = rand41(permute(h)) * 6.2831853;
-    vec2 o = vec2(cos(dir), sin(dir));
-    vec2 pt = vec2(0.0);
-    for (int i = 1; i <= 4; i++) {
-        if (float(i) > uDeb.y) break;
-        pt = rand41(h) * uDeb.x * float(i) * uTexel;
-        h = permute(h);
-    }
-    vec3 r0 = scene(uv + pt * o);
-    vec3 r1 = scene(uv - pt * o);
-    vec3 r2 = scene(uv + pt * vec2(-o.y, o.x));
-    vec3 r3 = scene(uv + pt * vec2(o.y, -o.x));
-    vec3 mean = (ori + r0 + r1 + r2 + r3) * 0.2;
-    vec3 k = abs(ori - mean) + abs(r0 - mean) + abs(r1 - mean) + abs(r2 - mean) + abs(r3 - mean);
-    k = k * 0.2 / max(mean, vec3(0.0001));
-    vec3 d0 = r0 - ori, d1 = r1 - ori, d2 = r2 - ori, d3 = r3 - ori;
-    vec3 sd = sqrt((d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3) * 0.25);
-    vec3 outc = (r0 + r1 + r2 + r3) * 0.25;
-    bool isFlat = all(lessThanEqual(k, vec3(uDeb.w * uDeb.y))) && all(lessThanEqual(sd, vec3(uDeb.z * uDeb.y)));
-    if (!isFlat) return ori;
-    // ordered dither as in the original
-    float grid = fract(dot(uv, (vec2(1.0) / uTexel) * vec2(1.0 / 16.0, 10.0 / 36.0) + 0.25));
-    float shift = 0.25 / 255.0;
-    vec3 s = mix(2.0 * vec3(shift, -shift, shift), -2.0 * vec3(shift, -shift, shift), grid);
-    return outc + s;
-}
-
-// Daltonize (LMS algorithm from daltonize.org, ported to ReShade by IDDQD / crosire)
-vec3 daltonize(vec3 c, float type) {
-    float L = 17.8824 * c.r + 43.5161 * c.g + 4.11935 * c.b;
-    float M = 3.45565 * c.r + 27.1554 * c.g + 3.86714 * c.b;
-    float S = 0.0299566 * c.r + 0.184309 * c.g + 1.46709 * c.b;
-    float l, mm, s;
-    if (type < 1.5)      { l = 2.02344 * M - 2.52581 * S; mm = M; s = S; }
-    else if (type < 2.5) { l = L; mm = 0.494207 * L + 1.24827 * S; s = S; }
-    else                 { l = L; mm = M; s = -0.395913 * L + 0.801109 * M; }
-    vec3 e;
-    e.r = 0.0809444479 * l - 0.130504409 * mm + 0.116721066 * s;
-    e.g = -0.0102485335 * l + 0.0540193266 * mm - 0.113614708 * s;
-    e.b = -0.000365296938 * l - 0.00412161469 * mm + 0.693511405 * s;
-    e = c - e;
-    vec3 corr = vec3(0.0, e.r * 0.7 + e.g, e.r * 0.7 + e.b);
-    return c + corr;
-}
-
-// LUT (Marty McFly's strip layout: 32 tiles of 32x32 in a 1024x32 texture)
-vec3 applyLut(vec3 c) {
-    c = clamp(c, 0.0, 1.0);
-    const float tile = 32.0;
-    const float amount = 32.0;
-    vec2 texel = vec2(1.0 / (tile * amount), 1.0 / tile);
-    vec3 lc = vec3((c.xy * tile - c.xy + 0.5) * texel, c.z * tile - c.z);
-    float lf = fract(lc.z);
-    lc.x += (lc.z - lf) * texel.y;
-    vec3 a = texture2D(uLutTex, lc.xy).rgb;
-    vec3 b = texture2D(uLutTex, vec2(lc.x + texel.y, lc.y)).rgb;
-    vec3 lut = mix(a, b, lf);
-    float lc0 = length(c) + 0.00001, ll = length(lut) + 0.00001;
-    return mix(c / lc0, lut / ll, uLutAmt.x) * mix(lc0, ll, uLutAmt.y);
-}
-
-// edge-directed blur: a small FXAA-style filter
-vec3 antiAlias(vec2 uv, vec3 base) {
-    vec3 nw = scene(uv + uTexel * vec2(-1.0, -1.0));
-    vec3 ne = scene(uv + uTexel * vec2( 1.0, -1.0));
-    vec3 sw = scene(uv + uTexel * vec2(-1.0,  1.0));
-    vec3 se = scene(uv + uTexel * vec2( 1.0,  1.0));
-    float lNW = luma(nw), lNE = luma(ne), lSW = luma(sw), lSE = luma(se), lM = luma(base);
-    float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
-    float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
-    vec2 dir = vec2(-((lNW + lNE) - (lSW + lSE)), (lNW + lSW) - (lNE + lSE));
-    float reduce = max((lNW + lNE + lSW + lSE) * 0.03125, 0.0078125);
-    float rcp = 1.0 / (min(abs(dir.x), abs(dir.y)) + reduce);
-    dir = clamp(dir * rcp, vec2(-8.0), vec2(8.0)) * uTexel;
-    vec3 a = 0.5 * (scene(uv + dir * (1.0 / 3.0 - 0.5)) + scene(uv + dir * (2.0 / 3.0 - 0.5)));
-    vec3 b = a * 0.5 + 0.25 * (scene(uv + dir * -0.5) + scene(uv + dir * 0.5));
-    float lB = luma(b);
-    vec3 res = (lB < lMin || lB > lMax) ? a : b;
-    return mix(base, res, uFx.x);
-}
-
-void main() {
-    vec2 uv = vUV;
-    vec3 orig = scene(uv);
-    vec3 c = orig;
-    if (uOn.x > 0.5) { c = deband(uv, c); }
-
-    // chromatic aberration: red and blue drift apart towards the screen corners
-    if (uFx.z > 0.0) {
-        vec2 d = uv - 0.5;
-        vec2 off = d * dot(d, d) * uFx.z * 0.06;
-        c = vec3(scene(uv - off).r, orig.g, scene(uv + off).b);
-    }
-
-    if (uFx.x > 0.0) c = antiAlias(uv, c);
-
-    if (uFx.y > 0.0) {
-        vec3 around = (scene(uv + vec2(uTexel.x, 0.0)) + scene(uv - vec2(uTexel.x, 0.0)) +
-                       scene(uv + vec2(0.0, uTexel.y)) + scene(uv - vec2(0.0, uTexel.y))) * 0.25;
-        c = clamp(c + (c - around) * uFx.y, 0.0, 1.0);
-    }
-
-    vec3 blurred = texture2D(uBlur, uv).rgb;
-
-    // tilt-shift: blur everything away from a horizontal focus band (top of screen = 0)
-    if (uTilt.x > 0.0) {
-        float vy = 1.0 - uv.y;
-        float m = smoothstep(uTilt.z, uTilt.z + 0.25, abs(vy - uTilt.y)) * uTilt.x;
-        c = mix(c, blurred, m);
-    }
-
-    // bloom + lens dirt share the same bright-pass
-    if (uBloom.x > 0.0 || uTilt.w > 0.0) {
-        vec3 bright = max(blurred - uBloom.y, 0.0) / max(1.0 - uBloom.y, 0.05);
-        float bl = luma(bright);
-        bright = mix(vec3(bl), bright, uBloom.z);
-        vec3 add = bright * uBloom.x;
-        if (uTilt.w > 0.0) {
-            float dirt = vnoise(uv * vec2(7.0, 4.0)) * vnoise(uv * 19.0 + 3.7);
-            dirt = smoothstep(0.18, 0.55, dirt);
-            add += bright * dirt * uTilt.w * 1.6;
-        }
-        c = 1.0 - (1.0 - clamp(c, 0.0, 1.0)) * (1.0 - clamp(add, 0.0, 1.0)); // screen blend
-    }
-    if (uBloom.w > 0.0) c = c + blurred * uBloom.w * (1.0 - clamp(c, 0.0, 1.0));
-
-    // colour grade
-    if (uMisc.z > 0.5) {
-        c *= exp2(uGrade.x);
-        if (uGrade2.w > 0.5 && uGrade2.w < 1.5) {
-            c = c * (1.0 + c / 2.25) / (1.0 + c) * 1.385;
-        } else if (uGrade2.w >= 1.5) {
-            c = (c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14) / 0.804;
-        }
-        c = clamp(c, 0.0, 1.0);
-        c = clamp((c - uLvl.x) / max(uLvl.y - uLvl.x, 0.01), 0.0, 1.0);
-        c = c * (1.0 - uGrade2.z) + uGrade2.z;
-        c = pow(c, vec3(1.0 / uGrade2.y));
-        c = (c - 0.5) * uGrade.y + 0.5 + uGrade.z;
-        float l = luma(c);
-        c = mix(vec3(l), c, uGrade.w);
-        if (uCol.x != 0.0) { // vibrance: boost muted colours more than saturated ones
-            float mx = max(c.r, max(c.g, c.b));
-            float sat = mx - min(c.r, min(c.g, c.b));
-            c = mix(vec3(luma(c)), c, 1.0 + uCol.x * (1.0 - sat));
-        }
-        c = pow(clamp(c * uCol.w + uCol.y, 0.0, 1.0), vec3(1.0 / uCol.z)); // lift / gamma / gain
-        float cs = cos(uGrade2.x);
-        float sn = sin(uGrade2.x);
-        vec3 k = vec3(0.57735);
-        c = c * cs + cross(k, c) * sn + k * dot(k, c) * (1.0 - cs);
-    }
-
-    if (uTint.a > 0.0) {
-        vec3 tinted = c * (uTint.rgb / max(luma(uTint.rgb), 0.05));
-        c = mix(c, tinted, uTint.a);
-    }
-
-    if (uOn.y > 0.5) c = daltonize(clamp(c, 0.0, 1.0), uOn.y);
-    if (uOn.z > 0.5) c = applyLut(c);
-
-    if (uLook.x > 0.0) {
-        float dist = length((uv - 0.5) * vec2(uMisc.y, 1.0));
-        float v = 1.0 - smoothstep(uLook.y - uLook.z, uLook.y, dist);
-        c *= mix(1.0, v, uLook.x);
-    }
-    if (uLook.w > 0.0) {
-        float n = hash12(uv * (1.0 / uTexel) + fract(uTime) * 91.7) - 0.5;
-        c += n * uLook.w * (1.0 - 0.5 * luma(c));
-    }
-    if (uMisc.x > 0.0) {
-        float s = 0.5 + 0.5 * sin(uv.y / uTexel.y * 3.14159);
-        c *= 1.0 - uMisc.x * (1.0 - s) * 0.5;
-    }
-    if (uFx.w > 0.0) c += (hash12(gl_FragCoord.xy) - 0.5) * (1.0 / 255.0);
-
-    // HUD protector: protected rectangles show the untouched frame
-    float inside = 0.0;
-    for (int i = 0; i < 8; i++) {
-        if (float(i) < uRectCount) {
-            vec4 r = uRects[i];
-            if (uv.x >= r.x && uv.x <= r.z && uv.y >= r.y && uv.y <= r.w) inside = 1.0;
-        }
-    }
-    c = mix(c, orig, inside);
-
-    gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
-}
-)";
-
-// ---------------------------------------------------------------------------------------------------------------
-// GL objects
-// ---------------------------------------------------------------------------------------------------------------
-
-struct Program {
-    GLuint id = 0;
-    GLint uTex = -1, uScene = -1, uBlur = -1, uTexel = -1, uDir = -1, uTime = -1;
-    GLint uFx = -1, uBloom = -1, uTilt = -1, uGrade = -1, uGrade2 = -1, uTint = -1, uLook = -1, uMisc = -1;
-    GLint uRectCount = -1, uRects = -1, uLutTex = -1, uDeb = -1, uOn = -1, uLutAmt = -1, uCol = -1, uLvl = -1;
-};
-
-Program g_down, g_blur, g_comp;
-GLuint g_vbo = 0;
-GLuint g_sceneTex = 0, g_blurTex[2] = {0, 0};
-GLuint g_lutTex = 0;
-bool g_lutIsCustom = false;
-GLuint g_blurFbo[2] = {0, 0};
-int g_w = 0, g_h = 0, g_bw = 0, g_bh = 0;
-bool g_glReady = false;
-bool g_failed = false;
-bool g_hasAlpha = true;
-EGLContext g_ctx = EGL_NO_CONTEXT;
-bool g_hasVao = false;
-void (*p_glBindVertexArrayOES)(GLuint) = nullptr;
-
-std::mutex g_rectMutex;
-Rect g_rects[8];
-int g_rectCount = 0;
-
-Stats g_stats = {};
-double g_lastSwap = 0.0;
+typedef void (*BlitFn)(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum);
+typedef void (*DrawBuffersFn)(GLsizei, const GLenum *);
+typedef void (*BindVaoFn)(GLuint);
+BlitFn p_blit = nullptr;
+DrawBuffersFn p_drawBuffers = nullptr;
+BindVaoFn p_bindVao = nullptr;
 
 double NowMs() {
     timespec ts;
@@ -350,15 +42,36 @@ double NowMs() {
     return ts.tv_sec * 1000.0 + ts.tv_nsec / 1.0e6;
 }
 
-GLuint Compile(GLenum type, const char *src, const char *prefix) {
+// ---------------------------------------------------------------------------------------------------------------
+// Programs
+// ---------------------------------------------------------------------------------------------------------------
+
+struct Prog {
+    GLuint id = 0;
+    std::unordered_map<std::string, GLint> loc;
+    GLint L(const char *name) {
+        auto it = loc.find(name);
+        if (it != loc.end()) return it->second;
+        GLint l = glGetUniformLocation(id, name);
+        loc[name] = l;
+        return l;
+    }
+    void f1(const char *n, float a) { glUniform1f(L(n), a); }
+    void f2(const char *n, float a, float b) { glUniform2f(L(n), a, b); }
+    void f3(const char *n, const float *v) { glUniform3f(L(n), v[0], v[1], v[2]); }
+    void f4(const char *n, float a, float b, float c, float d) { glUniform4f(L(n), a, b, c, d); }
+    void i1(const char *n, int a) { glUniform1i(L(n), a); }
+};
+
+GLuint Compile(GLenum type, const std::string &src) {
     GLuint s = glCreateShader(type);
-    const char *parts[2] = {prefix, src};
-    glShaderSource(s, 2, parts, nullptr);
+    const char *p = src.c_str();
+    glShaderSource(s, 1, &p, nullptr);
     glCompileShader(s);
     GLint ok = 0;
     glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
     if (!ok) {
-        char log[512] = {0};
+        char log[1024] = {0};
         glGetShaderInfoLog(s, sizeof(log) - 1, nullptr, log);
         logger->Error("shader compile failed: %s", log);
         glDeleteShader(s);
@@ -367,9 +80,9 @@ GLuint Compile(GLenum type, const char *src, const char *prefix) {
     return s;
 }
 
-bool Build(Program &p, const char *fragSrc) {
-    GLuint vs = Compile(GL_VERTEX_SHADER, kVertexSrc, "");
-    GLuint fs = Compile(GL_FRAGMENT_SHADER, fragSrc, kPrecision);
+bool Build(Prog &p, const std::string &fragBody, const std::string &defines = "") {
+    GLuint vs = Compile(GL_VERTEX_SHADER, Shaders::kVertex);
+    GLuint fs = Compile(GL_FRAGMENT_SHADER, std::string(Shaders::kPrecision) + defines + Shaders::kCommon + fragBody);
     if (!vs || !fs) {
         if (vs) glDeleteShader(vs);
         if (fs) glDeleteShader(fs);
@@ -385,22 +98,55 @@ bool Build(Program &p, const char *fragSrc) {
     GLint ok = 0;
     glGetProgramiv(p.id, GL_LINK_STATUS, &ok);
     if (!ok) {
-        char log[512] = {0};
+        char log[1024] = {0};
         glGetProgramInfoLog(p.id, sizeof(log) - 1, nullptr, log);
         logger->Error("program link failed: %s", log);
         glDeleteProgram(p.id);
         p.id = 0;
         return false;
     }
-#define U(field, name) p.field = glGetUniformLocation(p.id, name);
-    U(uTex, "uTex") U(uScene, "uScene") U(uBlur, "uBlur") U(uTexel, "uTexel") U(uDir, "uDir") U(uTime, "uTime")
-    U(uFx, "uFx") U(uBloom, "uBloom") U(uTilt, "uTilt") U(uGrade, "uGrade") U(uGrade2, "uGrade2")
-    U(uTint, "uTint") U(uLook, "uLook") U(uMisc, "uMisc") U(uLutTex, "uLutTex") U(uDeb, "uDeb") U(uOn, "uOn") U(uLutAmt, "uLutAmt") U(uCol, "uCol") U(uLvl, "uLvl") U(uRectCount, "uRectCount") U(uRects, "uRects[0]")
-#undef U
+    p.loc.clear();
     return true;
 }
 
-GLuint MakeTexture(int w, int h, GLenum format) {
+// ---------------------------------------------------------------------------------------------------------------
+// Resources
+// ---------------------------------------------------------------------------------------------------------------
+
+struct Target {
+    GLuint tex = 0, fbo = 0;
+    int w = 0, h = 0;
+};
+
+Prog g_down, g_downK, g_up, g_bright, g_blur, g_ao, g_refl, g_exp;
+std::unordered_map<uint32_t, Prog> g_comp; // keyed by feature mask
+GLuint g_vbo = 0;
+GLuint g_sceneTex = 0;
+Target g_blurT[2];       // quarter resolution gaussian
+Target g_bl[5];          // bloom chain: 1/2, 1/4, 1/8, 1/16, 1/32
+Target g_aoT, g_reflT;   // half resolution
+Target g_expT[2];        // 1x1 ping-pong
+int g_expCur = 0;
+GLuint g_depthTex = 0, g_depthFbo = 0;
+int g_w = 0, g_h = 0;
+bool g_glReady = false, g_failed = false, g_hasAlpha = true, g_depthOk = false, g_depthTried = false, g_es3 = false;
+bool g_expInit = false;
+EGLContext g_ctx = EGL_NO_CONTEXT;
+
+bool g_preHud = false;       // pre-HUD hook ran this frame
+bool g_preWorks = false;     // pre-HUD hook has run on a GL thread at least once
+GameData::Cam g_prevCam;
+bool g_havePrev = false;
+Stats g_stats = {};
+double g_lastSwap = 0.0;
+
+void DeleteTarget(Target &t) {
+    if (t.fbo) glDeleteFramebuffers(1, &t.fbo);
+    if (t.tex) glDeleteTextures(1, &t.tex);
+    t = Target();
+}
+
+GLuint NewTex(int w, int h, GLenum fmt, const void *data = nullptr) {
     GLuint t = 0;
     glGenTextures(1, &t);
     glBindTexture(GL_TEXTURE_2D, t);
@@ -408,77 +154,102 @@ GLuint MakeTexture(int w, int h, GLenum format) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glTexImage2D(GL_TEXTURE_2D, 0, format, w, h, 0, format, GL_UNSIGNED_BYTE, nullptr);
+    glTexImage2D(GL_TEXTURE_2D, 0, fmt, w, h, 0, fmt, GL_UNSIGNED_BYTE, data);
     return t;
+}
+
+bool MakeTarget(Target &t, int w, int h, const void *data = nullptr) {
+    DeleteTarget(t);
+    t.w = w;
+    t.h = h;
+    t.tex = NewTex(w, h, GL_RGBA, data);
+    glGenFramebuffers(1, &t.fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t.tex, 0);
+    return glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
 }
 
 void DestroyTargets() {
     if (g_sceneTex) glDeleteTextures(1, &g_sceneTex);
-    if (g_blurTex[0]) glDeleteTextures(2, g_blurTex);
-    if (g_blurFbo[0]) glDeleteFramebuffers(2, g_blurFbo);
     g_sceneTex = 0;
-    g_blurTex[0] = g_blurTex[1] = 0;
-    g_blurFbo[0] = g_blurFbo[1] = 0;
+    for (auto &t : g_blurT) DeleteTarget(t);
+    for (auto &t : g_bl) DeleteTarget(t);
+    DeleteTarget(g_aoT);
+    DeleteTarget(g_reflT);
+    if (g_depthFbo) glDeleteFramebuffers(1, &g_depthFbo);
+    if (g_depthTex) glDeleteTextures(1, &g_depthTex);
+    g_depthFbo = g_depthTex = 0;
     g_w = g_h = 0;
 }
 
-bool CreateTargets(int w, int h) {
+// depth texture + FBO, formats chosen to match the game's depth buffer so glBlitFramebuffer is legal
+bool MakeDepth(int w, int h) {
+    struct Fmt { GLenum internal, format, type, att; };
+    GLint depthBits = 0, stencilBits = 0;
+    glGetIntegerv(GL_DEPTH_BITS, &depthBits);
+    glGetIntegerv(GL_STENCIL_BITS, &stencilBits);
+    logger->Info("game framebuffer: depth %d bits, stencil %d bits", depthBits, stencilBits);
+    if (depthBits <= 0) return false;
+
+    Fmt list[3];
+    int n = 0;
+    if (depthBits >= 24 && stencilBits > 0) list[n++] = {kDepth24Stencil8, kDepthStencil, kUInt248, kDepthStencilAtt};
+    if (depthBits >= 24) list[n++] = {kDepth24, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, GL_DEPTH_ATTACHMENT};
+    if (depthBits >= 16 && depthBits < 24) list[n++] = {kDepth16, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, GL_DEPTH_ATTACHMENT};
+    if (depthBits >= 24 && stencilBits == 0) list[n++] = {kDepth24Stencil8, kDepthStencil, kUInt248, kDepthStencilAtt};
+
+    for (int i = 0; i < n; i++) {
+        glGetError();
+        glGenTextures(1, &g_depthTex);
+        glBindTexture(GL_TEXTURE_2D, g_depthTex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexImage2D(GL_TEXTURE_2D, 0, list[i].internal, w, h, 0, list[i].format, list[i].type, nullptr);
+        glGenFramebuffers(1, &g_depthFbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, g_depthFbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, list[i].att, GL_TEXTURE_2D, g_depthTex, 0);
+        const GLenum none = 0; // GL_NONE
+        if (p_drawBuffers) p_drawBuffers(1, &none);
+        bool ok = glGetError() == GL_NO_ERROR && glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        if (ok) {
+            logger->Info("depth copy target: format 0x%x", list[i].internal);
+            return true;
+        }
+        glDeleteFramebuffers(1, &g_depthFbo);
+        glDeleteTextures(1, &g_depthTex);
+        g_depthFbo = g_depthTex = 0;
+    }
+    return false;
+}
+
+bool CreateTargets(int w, int h, bool wantDepth) {
     DestroyTargets();
     g_w = w;
     g_h = h;
-    g_bw = w / 4 > 16 ? w / 4 : 16;
-    g_bh = h / 4 > 16 ? h / 4 : 16;
-
-    g_sceneTex = MakeTexture(w, h, g_hasAlpha ? GL_RGBA : GL_RGB);
-    for (int i = 0; i < 2; i++) {
-        g_blurTex[i] = MakeTexture(g_bw, g_bh, GL_RGBA);
-        glGenFramebuffers(1, &g_blurFbo[i]);
-        glBindFramebuffer(GL_FRAMEBUFFER, g_blurFbo[i]);
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_blurTex[i], 0);
-        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-            logger->Error("blur framebuffer %d incomplete", i);
-            return false;
-        }
+    g_sceneTex = NewTex(w, h, g_hasAlpha ? GL_RGBA : GL_RGB);
+    bool ok = true;
+    for (int i = 0; i < 2; i++) ok = MakeTarget(g_blurT[i], w / 4 > 16 ? w / 4 : 16, h / 4 > 16 ? h / 4 : 16) && ok;
+    int bw = w / 2, bh = h / 2;
+    for (int i = 0; i < 5; i++) {
+        ok = MakeTarget(g_bl[i], bw > 4 ? bw : 4, bh > 4 ? bh : 4) && ok;
+        bw /= 2;
+        bh /= 2;
     }
-    return true;
-}
-
-
-// 1024x32 strip, 32 tiles. Default is an identity LUT; a PNG at <AML config>/MOJFX_lut.png (ReShade "lut.png" format) replaces it.
-void BuildLut() {
-    unsigned char *pixels = nullptr;
-    static unsigned char identity[1024 * 32 * 3];
-    int w = 1024, h = 32, comp = 3;
-    char path[600];
-    const char *dir = aml ? aml->GetConfigPath() : nullptr;
-    snprintf(path, sizeof(path), "%s/MOJFX_lut.png", dir ? dir : ".");
-    pixels = stbi_load(path, &w, &h, &comp, 3);
-    if (pixels && (w != 1024 || h != 32)) {
-        logger->Error("MOJFX_lut.png must be 1024x32 (got %dx%d); using identity LUT", w, h);
-        stbi_image_free(pixels);
-        pixels = nullptr;
+    ok = MakeTarget(g_aoT, w / 2, h / 2) && ok;
+    ok = MakeTarget(g_reflT, w / 2, h / 2) && ok;
+    // exposure: encoded EV = 0 -> 16 bit value 32767
+    const unsigned char init[4] = {127, 255, 0, 255};
+    ok = MakeTarget(g_expT[0], 1, 1, init) && ok;
+    ok = MakeTarget(g_expT[1], 1, 1, init) && ok;
+    g_expInit = true;
+    if (wantDepth && g_es3 && p_blit) {
+        g_depthOk = MakeDepth(w, h);
+        if (!g_depthOk) logger->Error("depth copy not available: SSAO, fog, DOF, motion blur and wet roads stay off");
     }
-    g_lutIsCustom = pixels != nullptr;
-    if (!pixels) {
-        for (int y = 0; y < 32; y++)
-            for (int x = 0; x < 1024; x++) {
-                unsigned char *p = identity + (y * 1024 + x) * 3;
-                p[0] = (unsigned char)((x % 32) * 255 / 31);
-                p[1] = (unsigned char)(y * 255 / 31);
-                p[2] = (unsigned char)((x / 32) * 255 / 31);
-            }
-    }
-    glGenTextures(1, &g_lutTex);
-    glActiveTexture(GL_TEXTURE2);
-    glBindTexture(GL_TEXTURE_2D, g_lutTex);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 1024, 32, 0, GL_RGB, GL_UNSIGNED_BYTE, pixels ? pixels : identity);
-    if (pixels) stbi_image_free(pixels);
-    logger->Info("LUT: %s", g_lutIsCustom ? "custom MOJFX_lut.png" : "identity");
+    g_depthTried = true;
+    return ok;
 }
 
 bool InitGL() {
@@ -486,60 +257,74 @@ bool InitGL() {
     glGetIntegerv(GL_ALPHA_BITS, &alphaBits);
     g_hasAlpha = alphaBits > 0;
 
-    if (!Build(g_down, kDownSrc) || !Build(g_blur, kBlurSrc) || !Build(g_comp, kCompositeSrc))
-        return false;
+    const char *ver = (const char *)glGetString(GL_VERSION);
+    g_es3 = ver && strstr(ver, "OpenGL ES 3") != nullptr;
+    logger->Info("GL: %s | %s", ver ? ver : "?", (const char *)glGetString(GL_RENDERER));
+    p_blit = (BlitFn)eglGetProcAddress("glBlitFramebuffer");
+    p_drawBuffers = (DrawBuffersFn)eglGetProcAddress("glDrawBuffers");
+    p_bindVao = (BindVaoFn)eglGetProcAddress(g_es3 ? "glBindVertexArray" : "glBindVertexArrayOES");
 
-    BuildLut();
+    std::string d = std::string(Shaders::kDepth);
+    if (!Build(g_down, Shaders::kDown) || !Build(g_downK, Shaders::kDownKawase) || !Build(g_up, Shaders::kUp) ||
+        !Build(g_bright, Shaders::kBright) || !Build(g_blur, Shaders::kBlur) ||
+        !Build(g_ao, d + Shaders::kAo) || !Build(g_refl, d + Shaders::kRefl) || !Build(g_exp, Shaders::kExp))
+        return false;
 
     const float quad[8] = {-1, -1, 1, -1, -1, 1, 1, 1};
     glGenBuffers(1, &g_vbo);
     glBindBuffer(GL_ARRAY_BUFFER, g_vbo);
     glBufferData(GL_ARRAY_BUFFER, sizeof(quad), quad, GL_STATIC_DRAW);
-
-    p_glBindVertexArrayOES = (void (*)(GLuint))eglGetProcAddress("glBindVertexArrayOES");
-    g_hasVao = p_glBindVertexArrayOES != nullptr;
-    logger->Info("GL ready (alpha=%d, vao=%d)", g_hasAlpha ? 1 : 0, g_hasVao ? 1 : 0);
     return true;
 }
 
-void ResetGL() { // the EGL context changed: every old object is gone with it
-    g_down = g_blur = g_comp = Program();
+void ResetGL() { // the EGL context changed: every old object died with it
+    g_down = g_downK = g_up = g_bright = g_blur = g_ao = g_refl = g_exp = Prog();
+    g_comp.clear();
     g_vbo = 0;
     g_sceneTex = 0;
-    g_lutTex = 0;
-    g_blurTex[0] = g_blurTex[1] = 0;
-    g_blurFbo[0] = g_blurFbo[1] = 0;
+    for (auto &t : g_blurT) t = Target();
+    for (auto &t : g_bl) t = Target();
+    g_aoT = g_reflT = Target();
+    g_expT[0] = g_expT[1] = Target();
+    g_depthTex = g_depthFbo = 0;
     g_w = g_h = 0;
     g_glReady = false;
     g_failed = false;
+    g_depthOk = g_depthTried = false;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Saving and restoring the game's GL state around our draw calls
+// GL state save / restore (the game's own GL state must survive our passes untouched)
 // ---------------------------------------------------------------------------------------------------------------
 
-struct SavedState {
-    GLint program, arrayBuf, elemBuf, fbo, activeTex, tex0, tex1, tex2, vao;
+constexpr int kAttribs = 8;
+constexpr int kUnits = 7;
+
+struct Attrib {
+    GLint enabled, size, type, norm, stride, buf;
+    void *ptr;
+};
+
+struct Saved {
+    GLint program, arrayBuf, elemBuf, fbo, activeTex, vao;
+    GLint tex[kUnits];
     GLint viewport[4];
     GLboolean colorMask[4];
     GLboolean scissor, blend, depth, cull, stencil, dither, polyOffset;
-    // vertex attribute 0
-    GLint a0Enabled, a0Size, a0Type, a0Norm, a0Stride, a0Buf;
-    void *a0Ptr;
+    GLint blendSrcRgb, blendDstRgb, blendSrcA, blendDstA, blendEqRgb, blendEqA;
+    Attrib at[kAttribs];
 };
 
-void Save(SavedState &s) {
+void Save(Saved &s) {
     glGetIntegerv(GL_CURRENT_PROGRAM, &s.program);
     glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &s.arrayBuf);
     glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &s.elemBuf);
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &s.fbo);
     glGetIntegerv(GL_ACTIVE_TEXTURE, &s.activeTex);
-    glActiveTexture(GL_TEXTURE0);
-    glGetIntegerv(GL_TEXTURE_BINDING_2D, &s.tex0);
-    glActiveTexture(GL_TEXTURE1);
-    glGetIntegerv(GL_TEXTURE_BINDING_2D, &s.tex1);
-    glActiveTexture(GL_TEXTURE2);
-    glGetIntegerv(GL_TEXTURE_BINDING_2D, &s.tex2);
+    for (int i = 0; i < kUnits; i++) {
+        glActiveTexture(GL_TEXTURE0 + i);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &s.tex[i]);
+    }
     glGetIntegerv(GL_VIEWPORT, s.viewport);
     glGetBooleanv(GL_COLOR_WRITEMASK, s.colorMask);
     s.scissor = glIsEnabled(GL_SCISSOR_TEST);
@@ -549,48 +334,54 @@ void Save(SavedState &s) {
     s.stencil = glIsEnabled(GL_STENCIL_TEST);
     s.dither = glIsEnabled(GL_DITHER);
     s.polyOffset = glIsEnabled(GL_POLYGON_OFFSET_FILL);
+    glGetIntegerv(GL_BLEND_SRC_RGB, &s.blendSrcRgb);
+    glGetIntegerv(GL_BLEND_DST_RGB, &s.blendDstRgb);
+    glGetIntegerv(GL_BLEND_SRC_ALPHA, &s.blendSrcA);
+    glGetIntegerv(GL_BLEND_DST_ALPHA, &s.blendDstA);
+    glGetIntegerv(GL_BLEND_EQUATION_RGB, &s.blendEqRgb);
+    glGetIntegerv(GL_BLEND_EQUATION_ALPHA, &s.blendEqA);
     s.vao = 0;
-    if (g_hasVao) {
-        glGetIntegerv(0x85B5 /* GL_VERTEX_ARRAY_BINDING_OES */, &s.vao);
-        p_glBindVertexArrayOES(0);
+    if (p_bindVao) {
+        glGetIntegerv(0x85B5 /* VERTEX_ARRAY_BINDING (OES and ES3 share the value) */, &s.vao);
+        p_bindVao(0);
     }
-    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &s.a0Enabled);
-    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_SIZE, &s.a0Size);
-    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_TYPE, &s.a0Type);
-    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_NORMALIZED, &s.a0Norm);
-    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_STRIDE, &s.a0Stride);
-    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &s.a0Buf);
-    s.a0Ptr = nullptr;
-    glGetVertexAttribPointerv(0, GL_VERTEX_ATTRIB_ARRAY_POINTER, &s.a0Ptr);
+    for (int i = 0; i < kAttribs; i++) {
+        Attrib &a = s.at[i];
+        glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &a.enabled);
+        glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_SIZE, &a.size);
+        glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_TYPE, &a.type);
+        glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_NORMALIZED, &a.norm);
+        glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_STRIDE, &a.stride);
+        glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &a.buf);
+        a.ptr = nullptr;
+        glGetVertexAttribPointerv(i, GL_VERTEX_ATTRIB_ARRAY_POINTER, &a.ptr);
+        if (a.enabled) glDisableVertexAttribArray(i); // our passes read attribute 0 only
+    }
 }
 
-void Restore(const SavedState &s) {
-    glBindBuffer(GL_ARRAY_BUFFER, (GLuint)s.a0Buf);
-    if (s.a0Enabled || s.a0Size)
-        glVertexAttribPointer(0, s.a0Size ? s.a0Size : 4, (GLenum)(s.a0Type ? s.a0Type : GL_FLOAT), (GLboolean)s.a0Norm,
-                              s.a0Stride, s.a0Ptr);
-    if (s.a0Enabled)
-        glEnableVertexAttribArray(0);
-    else
-        glDisableVertexAttribArray(0);
+void Restore(const Saved &s) {
+    for (int i = 0; i < kAttribs; i++) {
+        const Attrib &a = s.at[i];
+        glBindBuffer(GL_ARRAY_BUFFER, (GLuint)a.buf);
+        if (a.size) glVertexAttribPointer(i, a.size, (GLenum)(a.type ? a.type : GL_FLOAT), (GLboolean)a.norm, a.stride, a.ptr);
+        if (a.enabled) glEnableVertexAttribArray(i); else glDisableVertexAttribArray(i);
+    }
     glBindBuffer(GL_ARRAY_BUFFER, (GLuint)s.arrayBuf);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, (GLuint)s.elemBuf);
-    if (g_hasVao) p_glBindVertexArrayOES((GLuint)s.vao);
+    if (p_bindVao) p_bindVao((GLuint)s.vao);
 
-    glActiveTexture(GL_TEXTURE2);
-    glBindTexture(GL_TEXTURE_2D, (GLuint)s.tex2);
-    glActiveTexture(GL_TEXTURE1);
-    glBindTexture(GL_TEXTURE_2D, (GLuint)s.tex1);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, (GLuint)s.tex0);
+    for (int i = kUnits - 1; i >= 0; i--) {
+        glActiveTexture(GL_TEXTURE0 + i);
+        glBindTexture(GL_TEXTURE_2D, (GLuint)s.tex[i]);
+    }
     glActiveTexture((GLenum)s.activeTex);
 
     glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)s.fbo);
     glViewport(s.viewport[0], s.viewport[1], s.viewport[2], s.viewport[3]);
     glColorMask(s.colorMask[0], s.colorMask[1], s.colorMask[2], s.colorMask[3]);
-    auto set = [](GLenum cap, GLboolean on) {
-        if (on) glEnable(cap); else glDisable(cap);
-    };
+    glBlendEquationSeparate((GLenum)s.blendEqRgb, (GLenum)s.blendEqA);
+    glBlendFuncSeparate((GLenum)s.blendSrcRgb, (GLenum)s.blendDstRgb, (GLenum)s.blendSrcA, (GLenum)s.blendDstA);
+    auto set = [](GLenum cap, GLboolean on) { if (on) glEnable(cap); else glDisable(cap); };
     set(GL_SCISSOR_TEST, s.scissor);
     set(GL_BLEND, s.blend);
     set(GL_DEPTH_TEST, s.depth);
@@ -602,20 +393,111 @@ void Restore(const SavedState &s) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// Feature mask -> composite program
+// ---------------------------------------------------------------------------------------------------------------
+
+enum : uint32_t {
+    F_FXAA = 1u << 0, F_CAS = 1u << 1, F_DEBAND = 1u << 2, F_CHROMA = 1u << 3, F_MBLUR = 1u << 4, F_SSAO = 1u << 5,
+    F_WET = 1u << 6, F_FOG = 1u << 7, F_DOF = 1u << 8, F_TILT = 1u << 9, F_BLOOM = 1u << 10, F_RAYS = 1u << 11,
+    F_FLARE = 1u << 12, F_DIRT = 1u << 13, F_GLOW = 1u << 14, F_GRADE = 1u << 15, F_LOOKS = 1u << 16, F_TINT = 1u << 17,
+    F_DALTON = 1u << 18, F_VIGN = 1u << 19, F_GRAIN = 1u << 20, F_SCAN = 1u << 21, F_DITHER = 1u << 22,
+    F_AUTOEXP = 1u << 23, F_DEBUG = 1u << 24,
+};
+
+struct Plan {
+    uint32_t mask = 0;
+    bool needDepth = false, needBloom = false, needBlur = false, needAO = false, needRefl = false;
+};
+
+Plan MakePlan(const Settings::Data &s, bool depthOk) {
+    Plan p;
+    auto on = [&](bool b, uint32_t f) { if (b) p.mask |= f; };
+    on(s.fxaa && s.fxaaStrength > 0, F_FXAA);
+    on(s.sharpen && s.sharpenAmount > 0, F_CAS);
+    on(s.deband, F_DEBAND);
+    on(s.chroma && s.chromaAmount > 0, F_CHROMA);
+    on(s.mblur && depthOk && s.mblurAmount > 0, F_MBLUR);
+    on(s.ssao && depthOk, F_SSAO);
+    on(s.wet && depthOk, F_WET);
+    on(s.fog && depthOk, F_FOG);
+    on(s.dof && depthOk, F_DOF);
+    on(s.tilt && s.tiltBlur > 0, F_TILT);
+    on(s.bloom && s.bloomIntensity > 0, F_BLOOM);
+    on(s.rays, F_RAYS);
+    on(s.flare, F_FLARE);
+    on(s.dirt, F_DIRT);
+    on(s.glow && s.glowStrength > 0, F_GLOW);
+    on(s.grade, F_GRADE);
+    on(s.bleach > 0 || s.splitAmount > 0 || s.sepia > 0 || s.mono > 0, F_LOOKS);
+    on(s.tintAmount > 0, F_TINT);
+    on(s.dalton, F_DALTON);
+    on(s.vignette && s.vigStrength > 0, F_VIGN);
+    on(s.grain && s.grainAmount > 0, F_GRAIN);
+    on(s.scan, F_SCAN);
+    on(s.dither, F_DITHER);
+    on(s.autoExp, F_AUTOEXP);
+    on(s.debugView > 0 && depthOk, F_DEBUG);
+
+    p.needBloom = (p.mask & (F_BLOOM | F_RAYS | F_FLARE | F_DIRT)) != 0;
+    p.needBlur = (p.mask & (F_GLOW | F_TILT | F_DOF | F_FOG | F_WET | F_AUTOEXP)) != 0;
+    p.needAO = (p.mask & F_SSAO) != 0 || (s.debugView == 3 && depthOk);
+    p.needRefl = (p.mask & F_WET) != 0 || (s.debugView == 4 && depthOk);
+    p.needDepth = depthOk && ((p.mask & (F_MBLUR | F_SSAO | F_WET | F_FOG | F_DOF | F_DEBUG)) != 0);
+    return p;
+}
+
+Prog *GetComposite(uint32_t mask) {
+    auto it = g_comp.find(mask);
+    if (it != g_comp.end()) return it->second.id ? &it->second : nullptr;
+    static const struct { uint32_t bit; const char *name; } names[] = {
+        {F_FXAA, "FX_FXAA"}, {F_CAS, "FX_CAS"}, {F_DEBAND, "FX_DEBAND"}, {F_CHROMA, "FX_CHROMA"}, {F_MBLUR, "FX_MBLUR"},
+        {F_SSAO, "FX_SSAO"}, {F_WET, "FX_WET"}, {F_FOG, "FX_FOG"}, {F_DOF, "FX_DOF"}, {F_TILT, "FX_TILT"},
+        {F_BLOOM, "FX_BLOOM"}, {F_RAYS, "FX_RAYS"}, {F_FLARE, "FX_FLARE"}, {F_DIRT, "FX_DIRT"}, {F_GLOW, "FX_GLOW"},
+        {F_GRADE, "FX_GRADE"}, {F_LOOKS, "FX_LOOKS"}, {F_TINT, "FX_TINT"}, {F_DALTON, "FX_DALTON"}, {F_VIGN, "FX_VIGN"},
+        {F_GRAIN, "FX_GRAIN"}, {F_SCAN, "FX_SCAN"}, {F_DITHER, "FX_DITHER"}, {F_AUTOEXP, "FX_AUTOEXP"}, {F_DEBUG, "FX_DEBUG"}};
+    std::string def;
+    for (auto &n : names)
+        if (mask & n.bit) def += std::string("#define ") + n.name + "\n";
+    if (mask & (F_BLOOM | F_RAYS | F_FLARE | F_DIRT)) def += "#define FX_BLOOMANY\n";
+    Prog &p = g_comp[mask];
+    if (!Build(p, std::string(Shaders::kDepth) + Shaders::kComposite, def)) {
+        logger->Error("composite variant 0x%x failed to build", mask);
+        return nullptr;
+    }
+    logger->Info("composite variant 0x%x built (%d total)", mask, (int)g_comp.size());
+    return &p;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // The frame
 // ---------------------------------------------------------------------------------------------------------------
 
-void DrawQuad() { glDrawArrays(GL_TRIANGLE_STRIP, 0, 4); }
+void Quad() { glDrawArrays(GL_TRIANGLE_STRIP, 0, 4); }
 
-void Bind(GLenum unit, GLuint tex) {
-    glActiveTexture(unit);
-    glBindTexture(GL_TEXTURE_2D, tex);
+void Tex(int unit, GLuint t) {
+    glActiveTexture(GL_TEXTURE0 + unit);
+    glBindTexture(GL_TEXTURE_2D, t);
 }
 
-bool NeedsBlur(const Settings::Data &s) { return s.bloom || s.glow || s.tilt || s.dirt; }
+void Pass(const Target &dst, Prog &p) {
+    glBindFramebuffer(GL_FRAMEBUFFER, dst.fbo);
+    glViewport(0, 0, dst.w, dst.h);
+    glUseProgram(p.id);
+}
 
-void RunPasses(int w, int h) {
+float Dot3(const float *a, const float *b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+
+void RunPasses(int w, int h, GLuint targetFbo) {
     const Settings::Data s = Settings::g; // snapshot: the UI thread may change values mid-frame
+    GameData::Cam cam = GameData::Read();
+    g_stats.camOk = cam.valid;
+    if (!g_havePrev || !cam.valid || fabsf(cam.pos[0] - g_prevCam.pos[0]) + fabsf(cam.pos[1] - g_prevCam.pos[1]) +
+                                         fabsf(cam.pos[2] - g_prevCam.pos[2]) > 60.0f)
+        g_prevCam = cam; // first frame / teleport: no motion blur this frame
+
+    const Plan plan = MakePlan(s, g_depthOk && cam.valid);
+    Prog *comp = GetComposite(plan.mask);
+    if (!comp) return;
 
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_BLEND);
@@ -630,84 +512,210 @@ void RunPasses(int w, int h) {
     glEnableVertexAttribArray(0);
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
 
-    // 1) copy the finished frame
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    Bind(GL_TEXTURE0, g_sceneTex);
+    // 1) copy the frame (and depth)
+    glBindFramebuffer(GL_FRAMEBUFFER, targetFbo);
+    Tex(0, g_sceneTex);
     glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
 
-    // 2) blur chain at quarter resolution (shared by bloom, glow, tilt-shift and lens dirt)
-    GLuint blurResult = g_blurTex[0];
-    if (NeedsBlur(s)) {
-        glViewport(0, 0, g_bw, g_bh);
-        glUseProgram(g_down.id);
-        Bind(GL_TEXTURE0, g_sceneTex);
-        glUniform1i(g_down.uTex, 0);
-        glUniform2f(g_down.uTexel, 1.0f / w, 1.0f / h);
-        glBindFramebuffer(GL_FRAMEBUFFER, g_blurFbo[0]);
-        DrawQuad();
+    bool depthNow = false;
+    if (plan.needDepth) {
+        glGetError();
+        glBindFramebuffer(kReadFb, targetFbo);
+        glBindFramebuffer(kDrawFb, g_depthFbo);
+        p_blit(0, 0, w, h, 0, 0, w, h, kDepthBit, GL_NEAREST);
+        const GLenum err = glGetError();
+        glBindFramebuffer(GL_FRAMEBUFFER, targetFbo);
+        if (err != GL_NO_ERROR) {
+            logger->Error("depth blit failed (0x%x): depth effects disabled", err);
+            g_depthOk = false;
+        } else {
+            depthNow = true;
+        }
+    }
+    const float one[4] = {1, 1, 1, 1};
+    (void)one;
 
-        glUseProgram(g_blur.id);
-        glUniform1i(g_blur.uTex, 0);
-        const float tx = s.blurRadius / g_bw, ty = s.blurRadius / g_bh;
+    const float tanX = cam.tanX, tanY = cam.tanY;
+    const float upV[3] = {cam.right[2], cam.up[2], cam.fwd[2]}; // world +Z expressed in camera space
+    const float tnow = (float)fmod(NowMs() * 0.001, 1000.0);
+
+    // 2) gaussian blur (quarter resolution): glow, tilt-shift, DOF, fog colour, sky colour, exposure
+    GLuint blurTex = g_blurT[0].tex;
+    if (plan.needBlur) {
+        Pass(g_blurT[0], g_down);
+        Tex(0, g_sceneTex);
+        g_down.i1("uTex", 0);
+        g_down.f2("uTexel", 1.0f / w, 1.0f / h);
+        Quad();
+        Pass(g_blurT[1], g_blur);
+        g_blur.i1("uTex", 0);
+        const float tx = s.blurRadius / g_blurT[0].w, ty = s.blurRadius / g_blurT[0].h;
         for (int i = 0; i < s.blurPasses; i++) {
-            glBindFramebuffer(GL_FRAMEBUFFER, g_blurFbo[1]);
-            Bind(GL_TEXTURE0, g_blurTex[0]);
-            glUniform2f(g_blur.uDir, tx, 0.0f);
-            DrawQuad();
-            glBindFramebuffer(GL_FRAMEBUFFER, g_blurFbo[0]);
-            Bind(GL_TEXTURE0, g_blurTex[1]);
-            glUniform2f(g_blur.uDir, 0.0f, ty);
-            DrawQuad();
+            Pass(g_blurT[1], g_blur);
+            Tex(0, g_blurT[0].tex);
+            g_blur.f2("uDir", tx, 0.0f);
+            Quad();
+            Pass(g_blurT[0], g_blur);
+            Tex(0, g_blurT[1].tex);
+            g_blur.f2("uDir", 0.0f, ty);
+            Quad();
         }
-        blurResult = g_blurTex[0];
     }
 
-    // 3) composite straight into the back buffer
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    // 3) bloom: bright pass, 4 downsamples, 4 additive upsamples (dual filter)
+    GLuint bloomTex = g_bl[0].tex;
+    if (plan.needBloom) {
+        Pass(g_bl[0], g_bright);
+        Tex(0, g_sceneTex);
+        g_bright.i1("uTex", 0);
+        g_bright.f2("uTexel", 1.0f / w, 1.0f / h);
+        g_bright.f4("uBr", s.bloomThreshold, 0.15f, s.bloomSaturation, 0.0f);
+        Quad();
+        for (int i = 1; i < 5; i++) {
+            Pass(g_bl[i], g_downK);
+            Tex(0, g_bl[i - 1].tex);
+            g_downK.i1("uTex", 0);
+            g_downK.f2("uTexel", 1.0f / g_bl[i - 1].w, 1.0f / g_bl[i - 1].h);
+            Quad();
+        }
+        glEnable(GL_BLEND);
+        glBlendEquation(GL_FUNC_ADD);
+        glBlendFunc(GL_ONE, GL_ONE);
+        // wider radius = more weight on the coarse levels
+        static const float baseW[4] = {0.55f, 0.65f, 0.75f, 0.9f}; // weight of level i+1 added into level i
+        for (int i = 3; i >= 0; i--) {
+            Pass(g_bl[i], g_up);
+            Tex(0, g_bl[i + 1].tex);
+            g_up.i1("uTex", 0);
+            g_up.f2("uTexel", s.bloomRadius / g_bl[i + 1].w, s.bloomRadius / g_bl[i + 1].h);
+            g_up.f1("uW", baseW[i] * (0.6f + 0.5f * s.bloomRadius));
+            Quad();
+        }
+        glDisable(GL_BLEND);
+    }
+
+    // 4) eye adaptation
+    GLuint expTex = g_expT[g_expCur].tex;
+    if ((plan.mask & F_AUTOEXP) && g_expInit) {
+        const int dst = 1 - g_expCur;
+        Pass(g_expT[dst], g_exp);
+        Tex(0, blurTex);
+        Tex(1, g_expT[g_expCur].tex);
+        g_exp.i1("uBlur", 0);
+        g_exp.i1("uPrev", 1);
+        g_exp.f4("uExp", s.eyeTarget, s.eyeSpeed, s.eyeMinEv, s.eyeMaxEv);
+        Quad();
+        g_expCur = dst;
+        expTex = g_expT[g_expCur].tex;
+    }
+
+    // 5) SSAO
+    if (plan.needAO && depthNow) {
+        Pass(g_aoT, g_ao);
+        Tex(3, g_depthTex);
+        g_ao.i1("uDepth", 3);
+        g_ao.f4("uProj", cam.nearPlane, cam.farPlane, tanX, tanY);
+        g_ao.f2("uTexel", 1.0f / w, 1.0f / h);
+        g_ao.f4("uAO", s.ssaoRadius, s.ssaoStrength, 0.0f, 0.0f);
+        Quad();
+    }
+
+    // 6) wet road reflections
+    if (plan.needRefl && depthNow) {
+        Pass(g_reflT, g_refl);
+        Tex(0, g_sceneTex);
+        Tex(1, blurTex);
+        Tex(3, g_depthTex);
+        g_refl.i1("uScene", 0);
+        g_refl.i1("uBlur", 1);
+        g_refl.i1("uDepth", 3);
+        g_refl.f4("uProj", cam.nearPlane, cam.farPlane, tanX, tanY);
+        g_refl.f2("uTexel", 1.0f / w, 1.0f / h);
+        g_refl.f3("uUpV", upV);
+        g_refl.f3("uCamR", cam.right);
+        g_refl.f3("uCamU", cam.up);
+        g_refl.f3("uCamF", cam.fwd);
+        g_refl.f3("uCamP", cam.pos);
+        g_refl.f4("uWet", s.wetAmount, s.wetRipple, s.wetPuddleScale, s.wetRoadOnly ? 1.0f : 0.0f);
+        g_refl.f4("uSSR", (float)s.wetSteps, s.wetMaxDist, s.wetNormalMin, tnow);
+        Quad();
+    }
+
+    // 7) composite into the game's framebuffer
+    glBindFramebuffer(GL_FRAMEBUFFER, targetFbo);
     glViewport(0, 0, w, h);
-    glUseProgram(g_comp.id);
-    Bind(GL_TEXTURE0, g_sceneTex);
-    Bind(GL_TEXTURE1, blurResult);
-    glUniform1i(g_comp.uScene, 0);
-    glUniform1i(g_comp.uBlur, 1);
-    Bind(GL_TEXTURE2, g_lutTex);
-    glUniform1i(g_comp.uLutTex, 2);
-    glUniform2f(g_comp.uTexel, 1.0f / w, 1.0f / h);
-    glUniform1f(g_comp.uTime, (float)(NowMs() * 0.001));
+    glUseProgram(comp->id);
+    Tex(0, g_sceneTex);
+    Tex(1, blurTex);
+    Tex(2, bloomTex);
+    Tex(3, depthNow ? g_depthTex : 0);
+    Tex(4, g_aoT.tex);
+    Tex(5, g_reflT.tex);
+    Tex(6, expTex);
+    comp->i1("uScene", 0);
+    comp->i1("uBlur", 1);
+    comp->i1("uBloom", 2);
+    comp->i1("uDepth", 3);
+    comp->i1("uAOTex", 4);
+    comp->i1("uReflTex", 5);
+    comp->i1("uExpTex", 6);
+    comp->f2("uTexel", 1.0f / w, 1.0f / h);
+    comp->f1("uTime", tnow);
+    comp->f1("uDbg", (float)s.debugView);
 
-    glUniform4f(g_comp.uFx, s.fxaa ? s.fxaaStrength : 0.0f, s.sharpen ? s.sharpenAmount : 0.0f,
-                s.chroma ? s.chromaAmount : 0.0f, s.dither ? 1.0f : 0.0f);
-    glUniform4f(g_comp.uBloom, s.bloom ? s.bloomIntensity : 0.0f, s.bloomThreshold, s.bloomSaturation,
-                s.glow ? s.glowStrength : 0.0f);
-    glUniform4f(g_comp.uTilt, s.tilt ? s.tiltBlur : 0.0f, s.tiltFocus, s.tiltWidth, s.dirt ? s.dirtStrength : 0.0f);
-    glUniform4f(g_comp.uGrade, s.exposure, s.contrast, s.brightness, s.saturation);
-    glUniform4f(g_comp.uGrade2, s.hue * 0.01745329f, s.gamma, s.shadowLift, (float)s.tonemap);
-    glUniform4f(g_comp.uTint, s.tintR, s.tintG, s.tintB, s.tintAmount);
-    glUniform4f(g_comp.uLook, s.vignette ? s.vigStrength : 0.0f, s.vigRadius, s.vigSoft, s.grain ? s.grainAmount : 0.0f);
-    glUniform4f(g_comp.uMisc, s.scan ? s.scanStrength : 0.0f, (float)w / (float)h, s.grade ? 1.0f : 0.0f, 0.0f);
+    comp->f4("uFx", s.fxaaStrength, s.sharpenAmount, s.chromaAmount, 6.0f + 4.0f * s.fxaaQuality);
+    comp->f4("uBloomP", s.bloomIntensity, 0.0f, s.glowStrength, s.dirtStrength);
+    comp->f4("uTilt", s.tiltBlur, s.tiltFocus, s.tiltWidth, 0.0f);
+    comp->f4("uGrade", s.exposure, s.contrast, s.brightness, s.saturation);
+    comp->f4("uGrade2", s.hue * 0.01745329f, s.gamma, s.shadowLift, (float)s.tonemap);
+    comp->f4("uTint", s.tintR, s.tintG, s.tintB, s.tintAmount);
+    comp->f4("uLook", s.vignette ? s.vigStrength : 0.0f, s.vigRadius, s.vigSoft, s.grainAmount);
+    comp->f4("uMisc", s.scanStrength, (float)w / (float)h, 0.0f, 0.0f);
+    comp->f4("uLvl", s.levelBlack, s.levelWhite, 0.0f, 0.0f);
+    comp->f4("uCol", s.vibrance, s.lift, s.gammaLgg, s.gain);
+    comp->f4("uDeb", s.debandRange, (float)s.debandIter, s.debandT1, s.debandT2);
+    comp->f4("uSplit", s.splitAmount, s.splitBalance, s.bleach, s.sepia);
+    comp->f4("uMono", s.mono, (float)(s.daltonType + 1), 0.0f, 0.0f);
+    comp->f4("uSplitS", s.shadowR, s.shadowG, s.shadowB, 0.0f);
+    comp->f4("uSplitH", s.highR, s.highG, s.highB, 0.0f);
+    comp->f4("uFog", s.fogDensity, s.fogStart, s.fogStrength, s.fogAutoColor ? 1.0f : 0.0f);
+    comp->f4("uFogC", s.fogR, s.fogG, s.fogB, 0.0f);
+    comp->f4("uDof", s.dofFocus, s.dofRange, s.dofBlur, s.dofAuto ? 1.0f : 0.0f);
+    comp->f4("uMB", s.mblurAmount, (float)s.mblurSamples, 0.0f, 0.0f);
+    comp->f4("uRays", s.raysStrength, s.raysLength, s.flareStrength, 0.0f);
+    comp->f4("uWetC", s.wetDarken, s.wetReflect, 0.0f, 0.0f);
+    comp->f4("uProj", cam.nearPlane, cam.farPlane, tanX, tanY);
+    comp->f4("uAOP", s.ssaoStrength, 0.0f, 0.0f, 0.0f);
+    comp->f3("uUpV", upV);
+    comp->f3("uCamR", cam.right);
+    comp->f3("uCamU", cam.up);
+    comp->f3("uCamF", cam.fwd);
+    comp->f3("uCamP", cam.pos);
+    comp->f3("uPrR", g_prevCam.right);
+    comp->f3("uPrU", g_prevCam.up);
+    comp->f3("uPrF", g_prevCam.fwd);
+    comp->f3("uPrP", g_prevCam.pos);
 
-    glUniform4f(g_comp.uDeb, s.debandRange, (float)s.debandIter, s.debandT1, s.debandT2);
-    glUniform4f(g_comp.uOn, s.deband ? 1.0f : 0.0f, s.dalton ? (float)(s.daltonType + 1) : 0.0f, s.lut ? 1.0f : 0.0f, 0.0f);
-    glUniform4f(g_comp.uLutAmt, s.lutChroma, s.lutLuma, 0.0f, 0.0f);
-    glUniform4f(g_comp.uCol, s.vibrance, s.lift, s.gammaLgg, s.gain);
-    glUniform4f(g_comp.uLvl, s.levelBlack, s.levelWhite, 0.0f, 0.0f);
-
-    float rects[8 * 4] = {0};
-    int count = 0;
-    if (s.hudProtect) {
-        std::lock_guard<std::mutex> lock(g_rectMutex);
-        for (int i = 0; i < g_rectCount && i < 8; i++) {
-            // top-left origin -> GL origin (bottom-left)
-            rects[count * 4 + 0] = g_rects[i].x0;
-            rects[count * 4 + 1] = 1.0f - g_rects[i].y1;
-            rects[count * 4 + 2] = g_rects[i].x1;
-            rects[count * 4 + 3] = 1.0f - g_rects[i].y0;
-            count++;
+    // sun: direction in view space and its position on screen
+    float sunV[3] = {0, 0, 1};
+    float sunS[4] = {0.5f, 0.5f, 0.0f, 0.0f};
+    if (cam.valid && cam.sunValid) {
+        sunV[0] = Dot3(cam.sun, cam.right);
+        sunV[1] = Dot3(cam.sun, cam.up);
+        sunV[2] = Dot3(cam.sun, cam.fwd);
+        if (sunV[2] > 0.05f) {
+            sunS[0] = (sunV[0] / sunV[2]) / tanX * 0.5f + 0.5f;
+            sunS[1] = (sunV[1] / sunV[2]) / tanY * 0.5f + 0.5f;
+            const float above = fminf(fmaxf((cam.sun[2] + 0.05f) * 6.0f, 0.0f), 1.0f); // sun below the horizon: no shafts
+            const float front = fminf(sunV[2] * 4.0f, 1.0f);
+            sunS[2] = above * front;
         }
     }
-    glUniform1f(g_comp.uRectCount, (float)count);
-    glUniform4fv(g_comp.uRects, 8, rects);
-    DrawQuad();
+    comp->f3("uSunV", sunV);
+    comp->f4("uSunS", sunS[0], sunS[1], sunS[2], 0.0f);
+    Quad();
+
+    g_prevCam = cam;
 }
 
 void ApplyFrame(EGLDisplay dpy, EGLSurface surf) {
@@ -718,18 +726,26 @@ void ApplyFrame(EGLDisplay dpy, EGLSurface surf) {
         ResetGL();
         g_ctx = ctx;
     }
-
-    EGLint w = 0, h = 0;
-    eglQuerySurface(dpy, surf, EGL_WIDTH, &w);
-    eglQuerySurface(dpy, surf, EGL_HEIGHT, &h);
-    if (w < 64 || h < 64) return;
-
     const Settings::Data &s = Settings::g;
     g_stats.active = false;
     if (!s.masterOn || g_failed) return;
 
-    SavedState saved;
+    Saved saved;
     Save(saved);
+
+    // framebuffer size
+    int w = 0, h = 0;
+    if (saved.fbo == 0) {
+        EGLint ew = 0, eh = 0;
+        eglQuerySurface(dpy, surf, EGL_WIDTH, &ew);
+        eglQuerySurface(dpy, surf, EGL_HEIGHT, &eh);
+        w = ew;
+        h = eh;
+    } else {
+        w = saved.viewport[2];
+        h = saved.viewport[3];
+    }
+    if (w < 64 || h < 64) { Restore(saved); return; }
 
     if (!g_glReady) {
         g_glReady = InitGL();
@@ -741,40 +757,60 @@ void ApplyFrame(EGLDisplay dpy, EGLSurface surf) {
         }
     }
     if (w != g_w || h != g_h) {
-        if (!CreateTargets(w, h)) {
+        if (!CreateTargets(w, h, true)) {
             g_failed = true;
             logger->Error("post-fx disabled: render targets failed");
             Restore(saved);
             return;
         }
-        logger->Info("post-fx targets %dx%d (blur %dx%d)", w, h, g_bw, g_bh);
+        logger->Info("post-fx targets %dx%d, depth %s", w, h, g_depthOk ? "yes" : "no");
     }
 
     const double t0 = NowMs();
-    RunPasses(w, h);
+    RunPasses(w, h, (GLuint)saved.fbo);
     g_stats.fxMs = (float)(NowMs() - t0);
     g_stats.active = true;
     g_stats.width = w;
     g_stats.height = h;
+    g_stats.depthOk = g_depthOk;
+    g_stats.programs = (int)g_comp.size();
     Restore(saved);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Hook
+// Hooks
 // ---------------------------------------------------------------------------------------------------------------
 
 EGLBoolean (*orig_eglSwapBuffers)(EGLDisplay, EGLSurface) = nullptr;
+void (*orig_Render2dStuff)() = nullptr;
+
+// Runs right before the HUD is drawn: the back buffer holds the finished 3D scene only.
+void Hooked_Render2dStuff() {
+    if (!g_preHud && eglGetCurrentContext() != EGL_NO_CONTEXT) {
+        EGLDisplay dpy = eglGetCurrentDisplay();
+        EGLSurface surf = eglGetCurrentSurface(EGL_DRAW);
+        ApplyFrame(dpy, surf);
+        g_preHud = true;
+        if (!g_preWorks) {
+            g_preWorks = true;
+            logger->Info("pre-HUD post-fx active");
+        }
+    }
+    orig_Render2dStuff();
+}
 
 EGLBoolean HookedSwap(EGLDisplay dpy, EGLSurface surf) {
     const double now = NowMs();
     if (g_lastSwap > 0.0) {
         const float dt = (float)(now - g_lastSwap);
-        g_stats.frameMs = g_stats.frameMs * 0.9f + dt * 0.1f; // smoothed
+        g_stats.frameMs = g_stats.frameMs * 0.9f + dt * 0.1f;
         g_stats.fps = g_stats.frameMs > 0.01f ? 1000.0f / g_stats.frameMs : 0.0f;
     }
     g_lastSwap = now;
 
-    ApplyFrame(dpy, surf);
+    if (!g_preHud) ApplyFrame(dpy, surf); // fallback: the HUD will be processed too
+    g_stats.preHud = g_preHud;
+    g_preHud = false;
     g_stats.failed = g_failed;
     return orig_eglSwapBuffers(dpy, surf);
 }
@@ -792,14 +828,15 @@ bool Install() {
         logger->Error("hooking eglSwapBuffers failed");
         return false;
     }
-    logger->Info("eglSwapBuffers hooked at %p", target);
-    return true;
-}
+    logger->Info("eglSwapBuffers hooked");
 
-void SetProtectedRects(const Rect *rects, int count) {
-    std::lock_guard<std::mutex> lock(g_rectMutex);
-    g_rectCount = count > 8 ? 8 : count;
-    for (int i = 0; i < g_rectCount; i++) g_rects[i] = rects[i];
+    void *game = aml->GetLibHandle("libGTASA.so");
+    uintptr_t sym = game ? aml->GetSym(game, "_Z13Render2dStuffv") : 0;
+    if (sym && aml->Hook((void *)sym, (void *)&Hooked_Render2dStuff, (void **)&orig_Render2dStuff) && orig_Render2dStuff)
+        logger->Info("Render2dStuff hooked: effects run before the HUD");
+    else
+        logger->Error("Render2dStuff hook failed: effects will also touch the HUD");
+    return true;
 }
 
 Stats GetStats() { return g_stats; }

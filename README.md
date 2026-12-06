@@ -12,6 +12,6 @@ Output: `libs/<abi>/libMOJFX.so` -> copy to `Android/data/com.rockstargames.gtas
 Tap the floating **MOJ** button (drag to move). Settings save to `MOJFX.ini` in the AML config folder.
 
 ## Status
-Stage 1 (no depth buffer needed). ReShade ports: Deband, Daltonize, LUT, vibrance, lift/gamma/gain, levels. Not yet included: SSAO, real DOF, volumetric fog, god rays, SSR, rain/puddles, motion blur.
+Pre-HUD post-processing (Render2dStuff hook, swap fallback). Effects: FXAA, CAS sharpen, multi-level bloom, glow, lens flare, dirt, chroma, tilt-shift, deband, daltonize, colour grading, split toning, SSAO, fog, DOF, motion blur, light shafts, auto exposure, wet roads with SSR. Depth effects need an ES 3 context (depth copy via glBlitFramebuffer).
 HUD protector rectangles are estimates of the stock layout (see `src/ui.cpp`).
 Based on the MIT template gtasa-android-plugins-base (see LICENSE, licenses/).

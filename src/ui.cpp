@@ -36,8 +36,8 @@ bool g_havePerf = false;
 bool g_haveMenuRect = false;
 int g_saveFlash = 0;
 
-const char *kPages[] = {"GRAPHICS", "COLOR", "LOOK", "PRESETS", "HUD", "SYSTEM"};
-const char *kTonemap[] = {"Off", "Soft (Reinhard)", "Filmic (ACES)"};
+const char *kPages[] = {"GRAPHICS", "REALISM", "COLOR", "LOOK", "PRESETS", "SYSTEM"};
+const char *kTonemap[] = {"Off", "Soft (Reinhard)", "Filmic (ACES)", "Filmic (Hable)"};
 
 void ApplyStyle(float s) {
     ImGuiStyle &st = ImGui::GetStyle();
@@ -125,59 +125,116 @@ bool SliderI(const char *label, int *v, int lo, int hi) {
 
 // ---- pages -------------------------------------------------------------------------------------------------------
 
+void DepthNote() {
+    if (!PostFx::GetStats().depthOk)
+        ImGui::TextColored(ImVec4(1.0f, 0.55f, 0.3f, 1.0f), "Needs the depth buffer (not available yet / not supported).");
+}
+
 void PageGraphics(Settings::Data &s) {
     SectionTitle("ANTI-ALIAS & SHARPNESS", kGreen);
-    Toggle("FXAA anti-aliasing", &s.fxaa);
-    if (s.fxaa) SL(fxaaStrength, "Strength");
-    Toggle("Sharpen", &s.sharpen);
+    Toggle("FXAA (edge search)", &s.fxaa);
+    if (s.fxaa) {
+        SL(fxaaStrength, "Strength");
+        SliderI("Quality (0 fast - 2 best)", &s.fxaaQuality, Settings::Lo_fxaaQuality, Settings::Hi_fxaaQuality);
+    }
+    Toggle("Sharpen (contrast adaptive)", &s.sharpen);
     if (s.sharpen) SL(sharpenAmount, "Amount");
-
-    SectionTitle("BLOOM", kBlue);
-    Toggle("Bloom", &s.bloom);
-    if (s.bloom) {
-        SL(bloomThreshold, "Threshold");
-        SL(bloomIntensity, "Intensity");
-        SL(bloomSaturation, "Bloom colour");
-    }
-    Toggle("Soft glow", &s.glow);
-    if (s.glow) SL(glowStrength, "Glow strength");
-    if (s.bloom || s.glow || s.tilt || s.dirt) {
-        SL(blurRadius, "Blur radius");
-        SliderI("Blur passes", &s.blurPasses, Settings::Lo_blurPasses, Settings::Hi_blurPasses);
-    }
-
-    SectionTitle("RESHADE PORTS", kGreen);
-    Toggle("Deband (haasn / JPulowski)", &s.deband);
+    Toggle("Deband (ReShade)", &s.deband);
     if (s.deband) {
         SL(debandRange, "Radius");
         SliderI("Iterations", &s.debandIter, Settings::Lo_debandIter, Settings::Hi_debandIter);
         SL(debandT1, "Std-dev threshold");
         SL(debandT2, "Weber threshold");
     }
-    Toggle("Daltonize (colour-blind correction)", &s.dalton);
-    if (s.dalton) {
-        static const char *types[] = {"Protanopia", "Deuteranopia", "Tritanopia"};
-        ImGui::SetNextItemWidth(-1);
-        ImGui::Combo("##dtype", &s.daltonType, types, 3);
+
+    SectionTitle("BLOOM & BLUR", kBlue);
+    Toggle("Bloom (multi-level, wide)", &s.bloom);
+    if (s.bloom) {
+        SL(bloomThreshold, "Threshold");
+        SL(bloomIntensity, "Intensity");
+        SL(bloomRadius, "Spread");
+        SL(bloomSaturation, "Bloom colour");
     }
-    Toggle("LUT colour lookup", &s.lut);
-    if (s.lut) {
-        SL(lutChroma, "LUT chroma amount");
-        SL(lutLuma, "LUT luma amount");
-        ImGui::TextColored(A(kText, 0.6f), "Default LUT is neutral. Put a 1024x32 PNG named MOJFX_lut.png in the AML config folder to use your own.");
-    }
+    Toggle("Soft glow", &s.glow);
+    if (s.glow) SL(glowStrength, "Glow strength");
+    SL(blurRadius, "Blur radius");
+    SliderI("Blur passes", &s.blurPasses, Settings::Lo_blurPasses, Settings::Hi_blurPasses);
 
     SectionTitle("LENS", kPurple);
-    Toggle("Tilt-shift (miniature depth of field)", &s.tilt);
+    Toggle("Lens flare", &s.flare);
+    if (s.flare) SL(flareStrength, "Flare strength");
+    Toggle("Lens dirt", &s.dirt);
+    if (s.dirt) SL(dirtStrength, "Dirt strength");
+    Toggle("Chromatic aberration", &s.chroma);
+    if (s.chroma) SL(chromaAmount, "Aberration");
+    Toggle("Tilt-shift", &s.tilt);
     if (s.tilt) {
         SL(tiltFocus, "Focus line");
         SL(tiltWidth, "Sharp band");
         SL(tiltBlur, "Blur amount");
     }
-    Toggle("Lens dirt", &s.dirt);
-    if (s.dirt) SL(dirtStrength, "Dirt strength");
-    Toggle("Chromatic aberration", &s.chroma);
-    if (s.chroma) SL(chromaAmount, "Aberration");
+}
+
+void PageRealism(Settings::Data &s) {
+    DepthNote();
+    SectionTitle("WET ROADS & REFLECTIONS", kGreen);
+    Toggle("Wet roads + screen-space reflections", &s.wet);
+    if (s.wet) {
+        SL(wetAmount, "Wetness / puddle coverage");
+        SL(wetDarken, "Wet darkening");
+        SL(wetReflect, "Reflection strength");
+        SL(wetRipple, "Ripples");
+        SL(wetPuddleScale, "Puddle size (smaller = bigger)");
+        SL(wetMaxDist, "Reflection distance (m)");
+        SliderI("Ray steps (quality)", &s.wetSteps, Settings::Lo_wetSteps, Settings::Hi_wetSteps);
+        SL(wetNormalMin, "Flat-ground threshold");
+        Toggle("Roads only (dark, low-colour surfaces)", &s.wetRoadOnly);
+    }
+
+    SectionTitle("DEPTH EFFECTS", kBlue);
+    Toggle("SSAO (contact shadows)", &s.ssao);
+    if (s.ssao) {
+        SL(ssaoStrength, "Strength");
+        SL(ssaoRadius, "Radius (m)");
+    }
+    Toggle("Atmospheric fog / haze", &s.fog);
+    if (s.fog) {
+        SL(fogDensity, "Density");
+        SL(fogStart, "Start distance (m)");
+        SL(fogStrength, "Strength");
+        Toggle("Colour from the sky", &s.fogAutoColor);
+        if (!s.fogAutoColor) {
+            SL(fogR, "Fog red");
+            SL(fogG, "Fog green");
+            SL(fogB, "Fog blue");
+        }
+    }
+    Toggle("Depth of field", &s.dof);
+    if (s.dof) {
+        Toggle("Auto focus (screen centre)", &s.dofAuto);
+        if (!s.dofAuto) SL(dofFocus, "Focus distance (m)");
+        SL(dofRange, "Sharp range (m)");
+        SL(dofBlur, "Blur amount");
+    }
+    Toggle("Camera motion blur", &s.mblur);
+    if (s.mblur) {
+        SL(mblurAmount, "Amount");
+        SliderI("Samples", &s.mblurSamples, Settings::Lo_mblurSamples, Settings::Hi_mblurSamples);
+    }
+
+    SectionTitle("LIGHT", kPurple);
+    Toggle("Sun light shafts", &s.rays);
+    if (s.rays) {
+        SL(raysStrength, "Strength");
+        SL(raysLength, "Length");
+    }
+    Toggle("Auto exposure (eye adaptation)", &s.autoExp);
+    if (s.autoExp) {
+        SL(eyeTarget, "Target brightness");
+        SL(eyeSpeed, "Adaptation speed");
+        SL(eyeMinEv, "Darkest correction (EV)");
+        SL(eyeMaxEv, "Brightest correction (EV)");
+    }
 }
 
 void PageColor(Settings::Data &s) {
@@ -188,32 +245,48 @@ void PageColor(Settings::Data &s) {
         SL(contrast, "Contrast");
         SL(brightness, "Brightness");
         SL(saturation, "Saturation");
+        SL(vibrance, "Vibrance");
         SL(hue, "Hue shift");
         SL(gamma, "Gamma");
         SL(shadowLift, "Shadow lift");
-        SL(vibrance, "Vibrance");
+        ImGui::TextUnformatted("Tonemapper");
+        ImGui::SetNextItemWidth(-1);
+        ImGui::Combo("##tonemap", &s.tonemap, kTonemap, 4);
+        SectionTitle("LIFT / GAMMA / GAIN & LEVELS", kBlue);
         SL(lift, "Lift");
         SL(gammaLgg, "Gamma (LGG)");
         SL(gain, "Gain");
         SL(levelBlack, "Levels: black point");
         SL(levelWhite, "Levels: white point");
-        ImGui::TextUnformatted("Tonemapper");
-        ImGui::SetNextItemWidth(-1);
-        ImGui::Combo("##tonemap", &s.tonemap, kTonemap, 3);
     }
+    SectionTitle("FILM LOOKS", kPurple);
+    SL(splitAmount, "Split toning");
+    if (s.splitAmount > 0.0f) {
+        SL(splitBalance, "Balance");
+        SL(shadowR, "Shadow red");
+        SL(shadowG, "Shadow green");
+        SL(shadowB, "Shadow blue");
+        SL(highR, "Highlight red");
+        SL(highG, "Highlight green");
+        SL(highB, "Highlight blue");
+    }
+    SL(bleach, "Bleach bypass");
+    SL(sepia, "Sepia");
+    SL(mono, "Black & white");
+    Toggle("Daltonize (colour-blind help)", &s.dalton);
+    if (s.dalton) {
+        static const char *types[] = {"Protanopia", "Deuteranopia", "Tritanopia"};
+        ImGui::SetNextItemWidth(-1);
+        ImGui::Combo("##dtype", &s.daltonType, types, 3);
+    }
+
     SectionTitle("TINT", kBlue);
     SL(tintAmount, "Tint amount");
     if (s.tintAmount > 0.0f) {
-        ImVec4 c(s.tintR, s.tintG, s.tintB, 1.0f);
-        float rgb[3] = {s.tintR, s.tintG, s.tintB};
-        ImGui::ColorButton("##tintprev", c, 0, ImVec2(-1, 28 * g_scale));
-        bool ch = Slider("Red", &rgb[0], 0, 1);
-        ch = Slider("Green", &rgb[1], 0, 1) || ch;
-        ch = Slider("Blue", &rgb[2], 0, 1) || ch;
-        if (ch) {
-            s.tintR = rgb[0]; s.tintG = rgb[1]; s.tintB = rgb[2];
-        }
-        ImGui::TextUnformatted("Quick colours");
+        ImGui::ColorButton("##tintprev", ImVec4(s.tintR, s.tintG, s.tintB, 1.0f), 0, ImVec2(-1, 28 * g_scale));
+        SL(tintR, "Red");
+        SL(tintG, "Green");
+        SL(tintB, "Blue");
         const struct { const char *n; float r, g, b; } q[] = {{"Phosphor", 0.22f, 1.0f, 0.08f},
                                                               {"Sky", 0.30f, 0.82f, 1.0f},
                                                               {"Neon", 0.69f, 0.15f, 1.0f},
@@ -243,39 +316,12 @@ void PageLook(Settings::Data &s) {
 
 void PagePresets(Settings::Data &) {
     SectionTitle("QUICK LOOKS", kGreen);
-    ImGui::TextColored(A(kText, 0.7f), "A preset replaces the look only. HUD protector and menu opacity stay as set.");
+    ImGui::TextColored(A(kText, 0.7f), "A preset replaces the look. Menu opacity and the FPS overlay stay as set.");
     const ImVec4 cols[] = {kGreen, kBlue, kPurple};
     for (int i = 0; i < Settings::PRESET_COUNT; i++) {
         ImGui::PushStyleColor(ImGuiCol_Border, A(cols[i % 3], 0.9f));
         if (ImGui::Button(Settings::kPresetNames[i], ImVec2(-1, 56 * g_scale))) Settings::ApplyPreset(i);
         ImGui::PopStyleColor();
-    }
-}
-
-void PageHud(Settings::Data &s) {
-    SectionTitle("HUD PROTECTOR", kGreen);
-    ImGui::TextColored(A(kText, 0.7f), "Protected areas are drawn without any effect so the radar and stats stay crisp. "
-                                       "The menu itself is always protected.");
-    Toggle("Enable protector", &s.hudProtect);
-    if (s.hudProtect) {
-        Toggle("Radar / minimap area", &s.protRadar);
-        Toggle("Stats area (money, health, wanted)", &s.protStats);
-        Toggle("Touch-control areas", &s.protTouch);
-        ImGui::TextColored(A(kText, 0.7f), "Adjust the rectangles (fractions of the screen, from the top-left).");
-        struct R { const char *name; float *v[4]; } rs[] = {
-            {"Radar", {&s.radX0, &s.radY0, &s.radX1, &s.radY1}},
-            {"Stats", {&s.stX0, &s.stY0, &s.stX1, &s.stY1}},
-            {"Touch right", {&s.trX0, &s.trY0, &s.trX1, &s.trY1}},
-            {"Touch left", {&s.tlX0, &s.tlY0, &s.tlX1, &s.tlY1}}};
-        for (auto &r : rs) {
-            if (ImGui::TreeNode(r.name)) {
-                Slider("Left", r.v[0], 0, 1);
-                Slider("Top", r.v[1], 0, 1);
-                Slider("Right", r.v[2], 0, 1);
-                Slider("Bottom", r.v[3], 0, 1);
-                ImGui::TreePop();
-            }
-        }
     }
 }
 
@@ -291,12 +337,22 @@ void PageSystem(Settings::Data &s) {
     SL(uiOpacity, "Menu opacity");
     Toggle("Show performance overlay", &s.showPerf);
 
-    SectionTitle("INFO", kPurple);
+    SectionTitle("DEBUG VIEW", kPurple);
+    static const char *dbg[] = {"Off", "Linear depth", "Ground / normals", "SSAO buffer", "Reflection buffer"};
+    ImGui::SetNextItemWidth(-1);
+    ImGui::Combo("##dbg", &s.debugView, dbg, 5);
+    ImGui::TextColored(A(kText, 0.6f), "Use these to check that depth and the ground mask look right on your device.");
+
+    SectionTitle("INFO", kGreen);
     PostFx::Stats st = PostFx::GetStats();
     ImGui::Text("AQA-MOJ v1  -  libMOJFX");
     ImGui::Text("Resolution: %d x %d", st.width, st.height);
     ImGui::Text("FPS: %.0f   Frame: %.1f ms", st.fps, st.frameMs);
     ImGui::Text("Post-FX cost (CPU): %.2f ms", st.fxMs);
+    ImGui::Text("Mode: %s", st.preHud ? "before HUD (clean HUD)" : "full frame fallback (HUD affected)");
+    ImGui::Text("Depth buffer: %s", st.depthOk ? "yes" : "no");
+    ImGui::Text("Camera data: %s", st.camOk ? "ok" : "not available");
+    ImGui::Text("Shader variants: %d", st.programs);
     if (st.failed) ImGui::TextColored(ImVec4(1, 0.3f, 0.3f, 1), "Shaders failed on this GPU: effects disabled.");
     else ImGui::TextColored(st.active ? kGreen : kBlue, st.active ? "Post-FX: running" : "Post-FX: idle");
 }
@@ -404,10 +460,10 @@ void DrawMenu(Settings::Data &s) {
             ImGui::SetScrollY(ImGui::GetScrollY() - ImGui::GetIO().MouseDelta.y);
         switch (g_page) {
         case 0: PageGraphics(s); break;
-        case 1: PageColor(s); break;
-        case 2: PageLook(s); break;
-        case 3: PagePresets(s); break;
-        case 4: PageHud(s); break;
+        case 1: PageRealism(s); break;
+        case 2: PageColor(s); break;
+        case 3: PageLook(s); break;
+        case 4: PagePresets(s); break;
         default: PageSystem(s); break;
         }
         ImGui::EndChild();
@@ -426,8 +482,7 @@ namespace Ui {
 void Draw() {
     // Gameplay only: nothing over the title/pause/settings menus, so their taps reach the game.
     if (gMobileMenu.screenStack.Count() > 0 || gMobileMenu.pendingScreen) {
-        PostFx::SetProtectedRects(nullptr, 0);
-        return;
+            return;
     }
 
     g_scale = std::clamp((float)RsGlobal.maximumHeight / 720.0f, 0.8f, 2.0f);
@@ -436,37 +491,16 @@ void Draw() {
         g_styled = true;
     }
     Settings::Data &s = Settings::g;
-    const float W = (float)RsGlobal.maximumWidth, H = (float)RsGlobal.maximumHeight;
-
     if (DrawLauncher()) g_open = !g_open;
     g_haveMenuRect = false;
     if (g_open) DrawMenu(s);
     g_havePerf = false;
     if (s.showPerf) DrawPerfOverlay();
 
-    // publish protected rectangles (normalised, top-left origin)
-    PostFx::Rect r[8];
-    int n = 0;
-    auto add = [&](float x0, float y0, float x1, float y1) {
-        if (n < 8) r[n++] = {std::clamp(x0, 0.f, 1.f), std::clamp(y0, 0.f, 1.f), std::clamp(x1, 0.f, 1.f), std::clamp(y1, 0.f, 1.f)};
-    };
-    add(g_btnRectMin.x / W, g_btnRectMin.y / H, g_btnRectMax.x / W, g_btnRectMax.y / H); // launcher
-    if (g_haveMenuRect) add(g_menuPos.x / W, g_menuPos.y / H, (g_menuPos.x + g_menuSize.x) / W, (g_menuPos.y + g_menuSize.y) / H);
-    if (g_havePerf) add(g_perfPos.x / W, g_perfPos.y / H, (g_perfPos.x + g_perfSize.x) / W, (g_perfPos.y + g_perfSize.y) / H);
-    if (s.hudProtect) {
-        if (s.protRadar) add(s.radX0, s.radY0, s.radX1, s.radY1);
-        if (s.protStats) add(s.stX0, s.stY0, s.stX1, s.stY1);
-        if (s.protTouch) {
-            add(s.trX0, s.trY0, s.trX1, s.trY1);
-            add(s.tlX0, s.tlY0, s.tlX1, s.tlY1);
-        }
-    }
-    PostFx::SetProtectedRects(r, n);
 }
 
 void Shutdown() {
     g_styled = false; // style lives in the ImGui context, which is rebuilt on restart
-    PostFx::SetProtectedRects(nullptr, 0);
 }
 
 } // namespace Ui

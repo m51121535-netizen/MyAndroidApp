@@ -4,7 +4,6 @@
 #include <mod/logger.h>
 
 #include <algorithm>
-#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,7 +12,8 @@ namespace Settings {
 
 Data g;
 
-const char *const kPresetNames[PRESET_COUNT] = {"Balanced", "Ultra", "Cinematic", "Neon Night", "Vivid", "Off"};
+const char *const kPresetNames[PRESET_COUNT] = {"Balanced", "Ultra",      "Cinematic",  "Neon Night",
+                                                "Vivid",    "Realistic+", "Wet Night",  "Off"};
 
 void Defaults() {
 #define MOJ_DEF_B(name, def) g.name = def;
@@ -25,51 +25,52 @@ void Defaults() {
 #undef MOJ_DEF_I
 }
 
-// A preset only touches the look; HUD protector and interface values stay as the player set them.
+// A preset only touches the look; interface values stay as the player set them.
 void ApplyPreset(int preset) {
     const Data keep = g;
     Defaults();
-    // everything from hudProtect to the end of the struct (HUD protector, interface, rectangles) is kept
-    const size_t tail = offsetof(Data, hudProtect);
-    memcpy(reinterpret_cast<char *>(&g) + tail, reinterpret_cast<const char *>(&keep) + tail, sizeof(Data) - tail);
+    g.uiOpacity = keep.uiOpacity;
+    g.showPerf = keep.showPerf;
+    g.debugView = 0;
 
     switch (preset) {
     case PRESET_BALANCED:
         break;
     case PRESET_ULTRA:
-        g.bloomIntensity = 0.75f;
-        g.blurPasses = 3;
-        g.sharpenAmount = 0.5f;
+        g.bloomIntensity = 1.3f;
+        g.bloomRadius = 1.3f;
+        g.blurPasses = 4;
+        g.sharpenAmount = 0.6f;
         g.glow = true;
         g.glowStrength = 0.2f;
         g.dirt = true;
         g.dirtStrength = 0.4f;
-        g.chroma = true;
-        g.chromaAmount = 0.5f;
+        g.flare = true;
+        g.ssao = true;
         g.contrast = 1.12f;
         g.saturation = 1.18f;
         g.tonemap = 2;
         break;
     case PRESET_CINEMATIC:
-        g.tilt = true;
-        g.tiltBlur = 0.7f;
-        g.bloomIntensity = 0.4f;
+        g.dof = true;
+        g.dofBlur = 0.8f;
+        g.bloomIntensity = 0.7f;
         g.contrast = 1.15f;
         g.saturation = 0.92f;
         g.tonemap = 2;
         g.vigStrength = 0.55f;
         g.grain = true;
         g.grainAmount = 0.05f;
-        g.tintAmount = 0.12f;
-        g.tintR = 1.0f;
-        g.tintG = 0.62f;
-        g.tintB = 0.25f;
+        g.splitAmount = 0.35f;
+        g.mblur = true;
+        g.mblurAmount = 0.5f;
         break;
     case PRESET_NEON:
-        g.bloomThreshold = 0.5f;
-        g.bloomIntensity = 0.95f;
-        g.bloomSaturation = 1.4f;
-        g.blurPasses = 3;
+        g.bloomThreshold = 0.45f;
+        g.bloomIntensity = 1.8f;
+        g.bloomRadius = 1.4f;
+        g.bloomSaturation = 1.5f;
+        g.blurPasses = 4;
         g.chroma = true;
         g.chromaAmount = 1.0f;
         g.contrast = 1.2f;
@@ -80,13 +81,62 @@ void ApplyPreset(int preset) {
         g.tintG = 0.2f;
         g.tintB = 1.0f;
         g.vigStrength = 0.5f;
+        g.flare = true;
         break;
     case PRESET_VIVID:
-        g.bloomIntensity = 0.45f;
+        g.bloomIntensity = 0.8f;
         g.contrast = 1.18f;
         g.saturation = 1.35f;
-        g.sharpenAmount = 0.5f;
+        g.vibrance = 0.3f;
+        g.sharpenAmount = 0.6f;
         g.vigStrength = 0.2f;
+        break;
+    case PRESET_REALISTIC:
+        // a filmic, physically-minded look: soft bloom, ambient occlusion, haze, light shafts, auto exposure
+        g.ssao = true;
+        g.ssaoStrength = 1.0f;
+        g.fog = true;
+        g.fogStrength = 0.55f;
+        g.rays = true;
+        g.raysStrength = 0.45f;
+        g.flare = true;
+        g.flareStrength = 0.3f;
+        g.autoExp = true;
+        g.mblur = true;
+        g.mblurAmount = 0.5f;
+        g.dof = true;
+        g.dofBlur = 0.6f;
+        g.bloomIntensity = 0.85f;
+        g.bloomRadius = 1.2f;
+        g.blurPasses = 3;
+        g.tonemap = 2;
+        g.contrast = 1.1f;
+        g.saturation = 1.05f;
+        g.splitAmount = 0.2f;
+        g.grain = true;
+        g.grainAmount = 0.03f;
+        g.vigStrength = 0.4f;
+        g.deband = true;
+        break;
+    case PRESET_WETNIGHT:
+        g.wet = true;
+        g.wetAmount = 0.8f;
+        g.wetDarken = 0.4f;
+        g.wetReflect = 1.3f;
+        g.ssao = true;
+        g.bloomThreshold = 0.5f;
+        g.bloomIntensity = 1.5f;
+        g.bloomRadius = 1.3f;
+        g.flare = true;
+        g.rays = true;
+        g.fog = true;
+        g.fogStrength = 0.4f;
+        g.tonemap = 2;
+        g.contrast = 1.15f;
+        g.saturation = 1.1f;
+        g.splitAmount = 0.45f;
+        g.vigStrength = 0.5f;
+        g.mblur = true;
         break;
     case PRESET_OFF:
         g.masterOn = false;
