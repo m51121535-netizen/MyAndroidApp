@@ -8,6 +8,7 @@ LOCAL_SRC_FILES := main.cpp \
                    src/postfx.cpp \
                    src/ui.cpp \
                    src/gamedata.cpp \
+                   src/mojlog.cpp \
                    mod/logger.cpp \
                    mod/config.cpp \
                    mod/thirdparty/imgui/imgui.cpp \

@@ -2,6 +2,7 @@
 
 #include <mod/amlmod.h>
 #include <mod/logger.h>
+#include "mojlog.h"
 
 #include <algorithm>
 #include <stdio.h>
@@ -158,10 +159,10 @@ const char *IniPath() {
 bool Save() {
     FILE *f = fopen(IniPath(), "w");
     if (!f) {
-        logger->Error("cannot write %s", IniPath());
+        LOGE("cannot write %s", IniPath());
         return false;
     }
-    fprintf(f, "; AQA-MOJ v1 settings (libMOJFX)\n[MOJFX]\n");
+    fprintf(f, "; AQA-MOJ v4 settings (libMOJFX)\n[MOJFX]\n");
 #define MOJ_SAVE_B(name, def) fprintf(f, #name "=%d\n", g.name ? 1 : 0);
 #define MOJ_SAVE_F(name, def, lo, hi) fprintf(f, #name "=%.4f\n", (double)g.name);
 #define MOJ_SAVE_I(name, def, lo, hi) fprintf(f, #name "=%d\n", g.name);

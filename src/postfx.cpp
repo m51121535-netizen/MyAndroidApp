@@ -1,11 +1,12 @@
 #include "postfx.h"
 
 #include "gamedata.h"
+#include "mojlog.h"
 #include "settings.h"
 #include "shaders.h"
 
 #include <mod/amlmod.h>
-#include <mod/logger.h>
+#include <plugin-sdk/game_sa/Events.h>
 
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
@@ -73,7 +74,7 @@ GLuint Compile(GLenum type, const std::string &src) {
     if (!ok) {
         char log[1024] = {0};
         glGetShaderInfoLog(s, sizeof(log) - 1, nullptr, log);
-        logger->Error("shader compile failed: %s", log);
+        LOGE("shader compile failed: %s", log);
         glDeleteShader(s);
         return 0;
     }
@@ -100,7 +101,7 @@ bool Build(Prog &p, const std::string &fragBody, const std::string &defines = ""
     if (!ok) {
         char log[1024] = {0};
         glGetProgramInfoLog(p.id, sizeof(log) - 1, nullptr, log);
-        logger->Error("program link failed: %s", log);
+        LOGE("program link failed: %s", log);
         glDeleteProgram(p.id);
         p.id = 0;
         return false;
@@ -188,7 +189,7 @@ bool MakeDepth(int w, int h) {
     GLint depthBits = 0, stencilBits = 0;
     glGetIntegerv(GL_DEPTH_BITS, &depthBits);
     glGetIntegerv(GL_STENCIL_BITS, &stencilBits);
-    logger->Info("game framebuffer: depth %d bits, stencil %d bits", depthBits, stencilBits);
+    LOGI("game framebuffer: depth %d bits, stencil %d bits", depthBits, stencilBits);
     if (depthBits <= 0) return false;
 
     Fmt list[3];
@@ -214,7 +215,7 @@ bool MakeDepth(int w, int h) {
         if (p_drawBuffers) p_drawBuffers(1, &none);
         bool ok = glGetError() == GL_NO_ERROR && glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
         if (ok) {
-            logger->Info("depth copy target: format 0x%x", list[i].internal);
+            LOGI("depth copy target: format 0x%x", list[i].internal);
             return true;
         }
         glDeleteFramebuffers(1, &g_depthFbo);
@@ -246,7 +247,7 @@ bool CreateTargets(int w, int h, bool wantDepth) {
     g_expInit = true;
     if (wantDepth && g_es3 && p_blit) {
         g_depthOk = MakeDepth(w, h);
-        if (!g_depthOk) logger->Error("depth copy not available: SSAO, fog, DOF, motion blur and wet roads stay off");
+        if (!g_depthOk) LOGE("depth copy not available: SSAO, fog, DOF, motion blur and wet roads stay off");
     }
     g_depthTried = true;
     return ok;
@@ -259,7 +260,7 @@ bool InitGL() {
 
     const char *ver = (const char *)glGetString(GL_VERSION);
     g_es3 = ver && strstr(ver, "OpenGL ES 3") != nullptr;
-    logger->Info("GL: %s | %s", ver ? ver : "?", (const char *)glGetString(GL_RENDERER));
+    LOGI("GL: %s | %s", ver ? ver : "?", (const char *)glGetString(GL_RENDERER));
     p_blit = (BlitFn)eglGetProcAddress("glBlitFramebuffer");
     p_drawBuffers = (DrawBuffersFn)eglGetProcAddress("glDrawBuffers");
     p_bindVao = (BindVaoFn)eglGetProcAddress(g_es3 ? "glBindVertexArray" : "glBindVertexArrayOES");
@@ -461,10 +462,10 @@ Prog *GetComposite(uint32_t mask) {
     if (mask & (F_BLOOM | F_RAYS | F_FLARE | F_DIRT)) def += "#define FX_BLOOMANY\n";
     Prog &p = g_comp[mask];
     if (!Build(p, std::string(Shaders::kDepth) + Shaders::kComposite, def)) {
-        logger->Error("composite variant 0x%x failed to build", mask);
+        LOGE("composite variant 0x%x failed to build", mask);
         return nullptr;
     }
-    logger->Info("composite variant 0x%x built (%d total)", mask, (int)g_comp.size());
+    LOGI("composite variant 0x%x built (%d total)", mask, (int)g_comp.size());
     return &p;
 }
 
@@ -526,7 +527,7 @@ void RunPasses(int w, int h, GLuint targetFbo) {
         const GLenum err = glGetError();
         glBindFramebuffer(GL_FRAMEBUFFER, targetFbo);
         if (err != GL_NO_ERROR) {
-            logger->Error("depth blit failed (0x%x): depth effects disabled", err);
+            LOGE("depth blit failed (0x%x): depth effects disabled", err);
             g_depthOk = false;
         } else {
             depthNow = true;
@@ -722,7 +723,7 @@ void ApplyFrame(EGLDisplay dpy, EGLSurface surf) {
     EGLContext ctx = eglGetCurrentContext();
     if (ctx == EGL_NO_CONTEXT) return;
     if (ctx != g_ctx) {
-        if (g_ctx != EGL_NO_CONTEXT) logger->Info("EGL context changed -> rebuilding post-fx");
+        if (g_ctx != EGL_NO_CONTEXT) LOGI("EGL context changed -> rebuilding post-fx");
         ResetGL();
         g_ctx = ctx;
     }
@@ -751,7 +752,7 @@ void ApplyFrame(EGLDisplay dpy, EGLSurface surf) {
         g_glReady = InitGL();
         if (!g_glReady) {
             g_failed = true;
-            logger->Error("post-fx disabled: shaders did not build on this GPU");
+            LOGE("post-fx disabled: shaders did not build on this GPU");
             Restore(saved);
             return;
         }
@@ -759,11 +760,11 @@ void ApplyFrame(EGLDisplay dpy, EGLSurface surf) {
     if (w != g_w || h != g_h) {
         if (!CreateTargets(w, h, true)) {
             g_failed = true;
-            logger->Error("post-fx disabled: render targets failed");
+            LOGE("post-fx disabled: render targets failed");
             Restore(saved);
             return;
         }
-        logger->Info("post-fx targets %dx%d, depth %s", w, h, g_depthOk ? "yes" : "no");
+        LOGI("post-fx targets %dx%d, depth %s", w, h, g_depthOk ? "yes" : "no");
     }
 
     const double t0 = NowMs();
@@ -782,21 +783,17 @@ void ApplyFrame(EGLDisplay dpy, EGLSurface surf) {
 // ---------------------------------------------------------------------------------------------------------------
 
 EGLBoolean (*orig_eglSwapBuffers)(EGLDisplay, EGLSurface) = nullptr;
-void (*orig_Render2dStuff)() = nullptr;
 
-// Runs right before the HUD is drawn: the back buffer holds the finished 3D scene only.
-void Hooked_Render2dStuff() {
-    if (!g_preHud && eglGetCurrentContext() != EGL_NO_CONTEXT) {
-        EGLDisplay dpy = eglGetCurrentDisplay();
-        EGLSurface surf = eglGetCurrentSurface(EGL_DRAW);
-        ApplyFrame(dpy, surf);
-        g_preHud = true;
-        if (!g_preWorks) {
-            g_preWorks = true;
-            logger->Info("pre-HUD post-fx active");
-        }
+// Runs right after the 3D world and its effects are drawn, before the HUD: the buffer holds the 3D scene only.
+// Uses the SDK event (one shared hook of RenderEffects), so it cannot clash with the ImGui backend's own hooks.
+void PreHudFrame() {
+    if (g_preHud || eglGetCurrentContext() == EGL_NO_CONTEXT) return;
+    ApplyFrame(eglGetCurrentDisplay(), eglGetCurrentSurface(EGL_DRAW));
+    g_preHud = true;
+    if (!g_preWorks) {
+        g_preWorks = true;
+        LOGI("pre-HUD post-fx active (RenderEffects event)");
     }
-    orig_Render2dStuff();
 }
 
 EGLBoolean HookedSwap(EGLDisplay dpy, EGLSurface surf) {
@@ -821,21 +818,17 @@ bool Install() {
     void *egl = dlopen("libEGL.so", RTLD_NOW);
     void *target = egl ? dlsym(egl, "eglSwapBuffers") : nullptr;
     if (!target) {
-        logger->Error("eglSwapBuffers not found");
+        LOGE("eglSwapBuffers not found");
         return false;
     }
     if (!aml->Hook(target, (void *)&HookedSwap, (void **)&orig_eglSwapBuffers) || !orig_eglSwapBuffers) {
-        logger->Error("hooking eglSwapBuffers failed");
+        LOGE("hooking eglSwapBuffers failed");
         return false;
     }
-    logger->Info("eglSwapBuffers hooked");
+    LOGI("eglSwapBuffers hooked");
 
-    void *game = aml->GetLibHandle("libGTASA.so");
-    uintptr_t sym = game ? aml->GetSym(game, "_Z13Render2dStuffv") : 0;
-    if (sym && aml->Hook((void *)sym, (void *)&Hooked_Render2dStuff, (void **)&orig_Render2dStuff) && orig_Render2dStuff)
-        logger->Info("Render2dStuff hooked: effects run before the HUD");
-    else
-        logger->Error("Render2dStuff hook failed: effects will also touch the HUD");
+    Events::renderEffectsEvent += PreHudFrame;
+    LOGI("effects run before the HUD when the game reports its 3D pass; otherwise on the finished frame");
     return true;
 }
 

@@ -345,7 +345,7 @@ void PageSystem(Settings::Data &s) {
 
     SectionTitle("INFO", kGreen);
     PostFx::Stats st = PostFx::GetStats();
-    ImGui::Text("AQA-MOJ v1  -  libMOJFX");
+    ImGui::Text("AQA-MOJ v4  -  libMOJFX");
     ImGui::Text("Resolution: %d x %d", st.width, st.height);
     ImGui::Text("FPS: %.0f   Frame: %.1f ms", st.fps, st.frameMs);
     ImGui::Text("Post-FX cost (CPU): %.2f ms", st.fxMs);
@@ -426,7 +426,7 @@ void DrawMenu(Settings::Data &s) {
     ImGui::SetNextWindowPos(ImVec2(W * 0.5f, H * 0.5f), ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.5f));
     ImGui::PushStyleColor(ImGuiCol_WindowBg, A(kBg, s.uiOpacity));
     bool open = g_open;
-    if (ImGui::Begin("AQA-MOJ v1###moj_menu", &open, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings)) {
+    if (ImGui::Begin("AQA-MOJ v4###moj_menu", &open, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings)) {
         g_menuPos = ImGui::GetWindowPos();
         g_menuSize = ImGui::GetWindowSize();
         g_haveMenuRect = true;
