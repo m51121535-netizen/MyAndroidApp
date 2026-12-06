@@ -1,5 +1,5 @@
 #pragma once
-// AQA-MOJ v4 post-processing engine (OpenGL ES, ES 3.x needed only for the depth buffer copy).
+// AQA-MOJ v5 post-processing engine (OpenGL ES, ES 3.x needed only for the depth buffer copy).
 //
 // Primary mode: runs just before the game starts drawing the HUD (hook on Render2dStuff), so the 3D scene is
 // processed while the HUD, radar, text and this menu stay untouched. If that hook cannot run on the GL thread, it

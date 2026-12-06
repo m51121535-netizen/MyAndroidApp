@@ -130,6 +130,8 @@ Target g_expT[2];        // 1x1 ping-pong
 int g_expCur = 0;
 GLuint g_depthTex = 0, g_depthFbo = 0;
 int g_w = 0, g_h = 0;
+int g_srcDepth = 0, g_srcStencil = 0, g_frames = 0, g_depthRetry = 0;
+bool g_camSeen = false;
 bool g_glReady = false, g_failed = false, g_hasAlpha = true, g_depthOk = false, g_depthTried = false, g_es3 = false;
 bool g_expInit = false;
 EGLContext g_ctx = EGL_NO_CONTEXT;
@@ -186,11 +188,9 @@ void DestroyTargets() {
 // depth texture + FBO, formats chosen to match the game's depth buffer so glBlitFramebuffer is legal
 bool MakeDepth(int w, int h) {
     struct Fmt { GLenum internal, format, type, att; };
-    GLint depthBits = 0, stencilBits = 0;
-    glGetIntegerv(GL_DEPTH_BITS, &depthBits);
-    glGetIntegerv(GL_STENCIL_BITS, &stencilBits);
+    GLint depthBits = g_srcDepth, stencilBits = g_srcStencil; // measured on the game's own framebuffer
     LOGI("game framebuffer: depth %d bits, stencil %d bits", depthBits, stencilBits);
-    if (depthBits <= 0) return false;
+    if (depthBits <= 0) { depthBits = 24; stencilBits = 8; LOGI("depth size not reported, trying 24/8"); }
 
     Fmt list[3];
     int n = 0;
@@ -292,6 +292,7 @@ void ResetGL() { // the EGL context changed: every old object died with it
     g_glReady = false;
     g_failed = false;
     g_depthOk = g_depthTried = false;
+    g_depthRetry = 0;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -731,8 +732,31 @@ void ApplyFrame(EGLDisplay dpy, EGLSurface surf) {
     g_stats.active = false;
     if (!s.masterOn || g_failed) return;
 
+    // Loading screens / menus: no camera yet, nothing to process. Waiting also keeps the loading screen untouched.
+    g_frames++;
+    {
+        const GameData::Cam c = GameData::Read();
+        if (c.valid) g_camSeen = true;
+        if (!c.valid && !g_camSeen && g_frames < 5400) return;
+    }
+
     Saved saved;
     Save(saved);
+
+    // measure the game's depth buffer while its framebuffer is still bound
+    if (!g_depthOk && g_depthRetry < 6 && (g_frames % 90) == 0) {
+        GLint d = 0, st = 0;
+        glGetIntegerv(GL_DEPTH_BITS, &d);
+        glGetIntegerv(GL_STENCIL_BITS, &st);
+        if (d <= 0 && saved.fbo != 0) {
+            glGetError();
+            glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_FRAMEBUFFER_ATTACHMENT_DEPTH_SIZE, &d);
+            glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_FRAMEBUFFER_ATTACHMENT_STENCIL_SIZE, &st);
+            if (glGetError() != GL_NO_ERROR) d = st = 0;
+        }
+        g_srcDepth = d;
+        g_srcStencil = st;
+    }
 
     // framebuffer size
     int w = 0, h = 0;
@@ -765,6 +789,14 @@ void ApplyFrame(EGLDisplay dpy, EGLSurface surf) {
             return;
         }
         LOGI("post-fx targets %dx%d, depth %s", w, h, g_depthOk ? "yes" : "no");
+    }
+
+    if (!g_depthOk && g_es3 && p_blit && g_depthRetry < 6 && (g_frames % 90) == 0) {
+        g_depthRetry++;
+        if (g_depthFbo) { glDeleteFramebuffers(1, &g_depthFbo); g_depthFbo = 0; }
+        if (g_depthTex) { glDeleteTextures(1, &g_depthTex); g_depthTex = 0; }
+        g_depthOk = MakeDepth(w, h);
+        glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)saved.fbo);
     }
 
     const double t0 = NowMs();

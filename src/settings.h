@@ -1,5 +1,5 @@
 #pragma once
-// AQA-MOJ v4 - all user-tunable values live here.
+// AQA-MOJ v5 - all user-tunable values live here.
 // One X-macro list drives the struct, the defaults, the ini load/save and the slider ranges.
 
 #define MOJ_SETTINGS(B, F, I)  \
