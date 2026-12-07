@@ -891,8 +891,8 @@ bool Install() {
     }
     LOGI("eglSwapBuffers hooked");
 
-    uintptr_t gta = aml->GetLibHandle("libGTASA.so");
-    void *re = gta ? (void *)aml->GetSym(gta, "_Z13RenderEffectsv") : nullptr;
+    void *gta = aml->GetLibHandle("libGTASA.so");
+    void *re = gta ? (void *)aml->GetSym(gta, "_Z13RenderEffectsv") : (void *)nullptr;
     if (re && aml->Hook(re, (void *)&HookedRenderEffects, (void **)&orig_RenderEffects) && orig_RenderEffects)
         LOGI("RenderEffects hooked");
     else
