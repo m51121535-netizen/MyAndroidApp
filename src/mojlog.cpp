@@ -7,7 +7,23 @@
 #include <stdarg.h>
 #include <stdio.h>
 
+#include <sys/stat.h>
 namespace Moj {
+const char *DataDir() {
+    static char dir[512];
+    if (!dir[0]) {
+        const char *base = aml ? aml->GetAndroidDataPath() : nullptr;
+        if (base) {
+            snprintf(dir, sizeof(dir), "%s/AQA.MOJ", base);
+            mkdir(dir, 0777);
+            struct stat st;
+            if (stat(dir, &st) != 0) dir[0] = 0;
+        }
+        if (!dir[0]) snprintf(dir, sizeof(dir), "%s", aml && aml->GetConfigPath() ? aml->GetConfigPath() : ".");
+    }
+    return dir;
+}
+
 
 void Log(bool error, const char *fmt, ...) {
     char msg[768];
@@ -25,7 +41,7 @@ void Log(bool error, const char *fmt, ...) {
     std::lock_guard<std::mutex> lock(mtx);
     if (!tried) {
         tried = true;
-        const char *dir = aml ? aml->GetConfigPath() : nullptr;
+        const char *dir = DataDir();
         char path[600];
         snprintf(path, sizeof(path), "%s/MOJFX.log", dir ? dir : ".");
         file = fopen(path, "w");

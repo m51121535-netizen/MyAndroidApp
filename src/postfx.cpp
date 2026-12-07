@@ -140,6 +140,8 @@ bool g_expInit = false;
 EGLContext g_ctx = EGL_NO_CONTEXT;
 
 bool g_preHud = false;       // pre-HUD hook ran this frame
+long g_swaps = 0, g_lastPre = -100000;
+long g_mainArea = 0;
 bool g_preWorks = false;     // pre-HUD hook has run on a GL thread at least once
 GameData::Cam g_prevCam;
 bool g_havePrev = false;
@@ -587,7 +589,7 @@ void RunPasses(int w, int h, GLuint targetFbo) {
         glBlendEquation(GL_FUNC_ADD);
         glBlendFunc(GL_ONE, GL_ONE);
         // wider radius = more weight on the coarse levels
-        static const float baseW[4] = {0.55f, 0.65f, 0.75f, 0.9f}; // weight of level i+1 added into level i
+        static const float baseW[4] = {0.50f, 0.38f, 0.26f, 0.16f}; // weight of level i+1 added into level i
         for (int i = 3; i >= 0; i--) {
             Pass(g_bl[i], g_up);
             Tex(0, g_bl[i + 1].tex);
@@ -784,6 +786,12 @@ void ApplyFrame(EGLDisplay dpy, EGLSurface surf) {
         h = saved.viewport[3];
     }
     if (w < 64 || h < 64) { Restore(saved); return; }
+    {
+        // the game also swaps/renders small helper targets (640x288 ...); only the main picture gets effects
+        const long area = (long)w * h;
+        if (area > g_mainArea) g_mainArea = area;
+        if (area * 10 < g_mainArea * 6) { Restore(saved); return; }
+    }
 
     if (!g_glReady) {
         g_glReady = InitGL();
@@ -834,12 +842,19 @@ EGLBoolean (*orig_eglSwapBuffers)(EGLDisplay, EGLSurface) = nullptr;
 // Uses the SDK event (one shared hook of RenderEffects), so it cannot clash with the ImGui backend's own hooks.
 void PreHudFrame() {
     if (g_preHud || eglGetCurrentContext() == EGL_NO_CONTEXT) return;
+    g_lastPre = g_swaps;
     ApplyFrame(eglGetCurrentDisplay(), eglGetCurrentSurface(EGL_DRAW));
     g_preHud = true;
     if (!g_preWorks) {
         g_preWorks = true;
-        LOGI("pre-HUD post-fx active (RenderEffects event)");
+        LOGI("pre-HUD post-fx active (RenderEffects hook)");
     }
+}
+
+void (*orig_RenderEffects)() = nullptr;
+void HookedRenderEffects() {
+    if (orig_RenderEffects) orig_RenderEffects();
+    PreHudFrame();
 }
 
 EGLBoolean HookedSwap(EGLDisplay dpy, EGLSurface surf) {
@@ -851,7 +866,10 @@ EGLBoolean HookedSwap(EGLDisplay dpy, EGLSurface surf) {
     }
     g_lastSwap = now;
 
-    if (!g_preHud) ApplyFrame(dpy, surf); // fallback: the HUD will be processed too
+    g_swaps++;
+    // fallback only while the pre-HUD hook is silent (then the HUD is processed too)
+    if (!g_preHud && g_swaps - g_lastPre > 120) ApplyFrame(dpy, surf);
+    if (g_swaps == 600 && !g_preWorks) LOGE("RenderEffects hook never fired: effects use the finished frame");
     g_stats.preHud = g_preHud;
     g_preHud = false;
     g_stats.failed = g_failed;
@@ -873,7 +891,12 @@ bool Install() {
     }
     LOGI("eglSwapBuffers hooked");
 
-    Events::renderEffectsEvent += PreHudFrame;
+    void *gta = aml->GetLibHandle("libGTASA.so");
+    void *re = gta ? aml->GetSym(gta, "_Z13RenderEffectsv") : nullptr;
+    if (re && aml->Hook(re, (void *)&HookedRenderEffects, (void **)&orig_RenderEffects) && orig_RenderEffects)
+        LOGI("RenderEffects hooked");
+    else
+        LOGE("RenderEffects not hooked, using the finished frame");
     LOGI("effects run before the HUD when the game reports its 3D pass; otherwise on the finished frame");
     return true;
 }

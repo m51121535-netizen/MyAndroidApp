@@ -7,17 +7,17 @@
 #include <src/settings.h>
 #include <src/ui.h>
 
-MYMOD(net.aqa.mojfx, AQA-MOJ v6, 6.0, AQA)
+MYMOD(net.aqa.mojfx, AQA-MOJ v7, 7.0, AQA)
 NEEDGAME(com.rockstargames.gtasa)
 
 ON_MOD_LOAD() {
     logger->SetTag("AQA-MOJ");
-    LOGI("AQA-MOJ v6 loading...");
+    LOGI("AQA-MOJ v7 loading...");
 
     Settings::Load();
     ImGui_ImplRenderWare_Init(Ui::Draw);
     PostFx::Install();
     Events::shutdownRwEvent += Ui::Shutdown;
 
-    LOGI("AQA-MOJ v6 loaded");
+    LOGI("AQA-MOJ v7 loaded");
 }

@@ -38,7 +38,7 @@ void ApplyPreset(int preset) {
     case PRESET_BALANCED:
         break;
     case PRESET_ULTRA:
-        g.bloomIntensity = 1.3f;
+        g.bloomIntensity = 0.9f;
         g.bloomRadius = 1.3f;
         g.blurPasses = 4;
         g.sharpenAmount = 0.6f;
@@ -67,10 +67,10 @@ void ApplyPreset(int preset) {
         g.mblurAmount = 0.5f;
         break;
     case PRESET_NEON:
-        g.bloomThreshold = 0.45f;
-        g.bloomIntensity = 1.8f;
+        g.bloomThreshold = 0.6f;
+        g.bloomIntensity = 1.1f;
         g.bloomRadius = 1.4f;
-        g.bloomSaturation = 1.5f;
+        g.bloomSaturation = 1.0f;
         g.blurPasses = 4;
         g.chroma = true;
         g.chromaAmount = 1.0f;
@@ -126,7 +126,7 @@ void ApplyPreset(int preset) {
         g.wetReflect = 1.3f;
         g.ssao = true;
         g.bloomThreshold = 0.5f;
-        g.bloomIntensity = 1.5f;
+        g.bloomIntensity = 1.0f;
         g.bloomRadius = 1.3f;
         g.flare = true;
         g.rays = true;
@@ -150,7 +150,7 @@ void ApplyPreset(int preset) {
 const char *IniPath() {
     static char path[512];
     if (!path[0]) {
-        const char *dir = aml ? aml->GetConfigPath() : nullptr;
+        const char *dir = Moj::DataDir();
         snprintf(path, sizeof(path), "%s/MOJFX.ini", dir ? dir : ".");
     }
     return path;
@@ -162,7 +162,7 @@ bool Save() {
         LOGE("cannot write %s", IniPath());
         return false;
     }
-    fprintf(f, "; AQA-MOJ v6 settings (libMOJFX)\n[MOJFX]\n");
+    fprintf(f, "; AQA-MOJ v7 settings (libMOJFX)\n[MOJFX]\n");
 #define MOJ_SAVE_B(name, def) fprintf(f, #name "=%d\n", g.name ? 1 : 0);
 #define MOJ_SAVE_F(name, def, lo, hi) fprintf(f, #name "=%.4f\n", (double)g.name);
 #define MOJ_SAVE_I(name, def, lo, hi) fprintf(f, #name "=%d\n", g.name);

@@ -1,5 +1,5 @@
 #pragma once
-// AQA-MOJ v6 - all user-tunable values live here.
+// AQA-MOJ v7 - all user-tunable values live here.
 // One X-macro list drives the struct, the defaults, the ini load/save and the slider ranges.
 
 #define MOJ_SETTINGS(B, F, I)  \
@@ -10,10 +10,10 @@
     B(sharpen, true) \
     F(sharpenAmount, 0.45f, 0.0f, 1.0f) \
     B(bloom, true) \
-    F(bloomThreshold, 0.55f, 0.0f, 0.95f) \
-    F(bloomIntensity, 0.9f, 0.0f, 3.0f) \
+    F(bloomThreshold, 0.68f, 0.0f, 0.95f) \
+    F(bloomIntensity, 0.5f, 0.0f, 3.0f) \
     F(bloomRadius, 1.0f, 0.4f, 2.0f) \
-    F(bloomSaturation, 1.1f, 0.0f, 2.0f) \
+    F(bloomSaturation, 0.65f, 0.0f, 2.0f) \
     B(glow, false) \
     F(glowStrength, 0.25f, 0.0f, 1.0f) \
     F(blurRadius, 1.6f, 0.5f, 4.0f) \

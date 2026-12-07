@@ -15,12 +15,12 @@
 namespace {
 
 // ---- palette -------------------------------------------------------------------------------------------------
-const ImVec4 kGreen(0.224f, 1.000f, 0.078f, 1.0f);  // phosphor green  #39FF14
-const ImVec4 kBlue(0.302f, 0.824f, 1.000f, 1.0f);   // light blue      #4DD2FF
-const ImVec4 kPurple(0.690f, 0.149f, 1.000f, 1.0f); // neon purple     #B026FF
-const ImVec4 kBg(0.035f, 0.016f, 0.075f, 1.0f);     // dark violet
-const ImVec4 kPanel(0.075f, 0.035f, 0.140f, 1.0f);
-const ImVec4 kText(0.88f, 0.96f, 1.0f, 1.0f);
+const ImVec4 kGreen(0.224f, 1.000f, 0.078f, 1.0f);  // phosphor green  #39FF14 (accent)
+const ImVec4 kBlue(0.930f, 0.960f, 0.930f, 1.0f);   // soft white (secondary text / highlights)
+const ImVec4 kPurple(0.300f, 0.340f, 0.300f, 1.0f); // grey-green (borders / inactive)
+const ImVec4 kBg(0.030f, 0.032f, 0.034f, 1.0f);     // near black
+const ImVec4 kPanel(0.050f, 0.054f, 0.056f, 1.0f);
+const ImVec4 kText(0.93f, 0.95f, 0.93f, 1.0f);
 
 ImVec4 A(ImVec4 c, float a) { c.w = a; return c; }
 ImU32 U(ImVec4 c) { return ImGui::ColorConvertFloat4ToU32(c); }
@@ -42,7 +42,7 @@ const char *kTonemap[] = {"Off", "Soft (Reinhard)", "Filmic (ACES)", "Filmic (Ha
 void ApplyStyle(float s) {
     ImGuiStyle &st = ImGui::GetStyle();
     st = ImGuiStyle();
-    st.WindowRounding = 14.0f * s;
+    st.WindowRounding = 16.0f * s;
     st.ChildRounding = 10.0f * s;
     st.FrameRounding = 8.0f * s;
     st.GrabRounding = 8.0f * s;
@@ -52,7 +52,7 @@ void ApplyStyle(float s) {
     st.WindowPadding = ImVec2(12 * s, 12 * s);
     st.FramePadding = ImVec2(10 * s, 8 * s);
     st.ItemSpacing = ImVec2(10 * s, 10 * s);
-    st.GrabMinSize = 28.0f * s;
+    st.GrabMinSize = 22.0f * s;
     st.ScrollbarSize = 20.0f * s;
     st.ScrollbarRounding = 10.0f * s;
 
@@ -60,23 +60,23 @@ void ApplyStyle(float s) {
     c[ImGuiCol_Text] = kText;
     c[ImGuiCol_TextDisabled] = A(kBlue, 0.45f);
     c[ImGuiCol_WindowBg] = kBg;
-    c[ImGuiCol_ChildBg] = kPanel;
+    c[ImGuiCol_ChildBg] = ImVec4(0,0,0,0);
     c[ImGuiCol_PopupBg] = kBg;
-    c[ImGuiCol_Border] = A(kPurple, 0.85f);
-    c[ImGuiCol_FrameBg] = A(kPurple, 0.18f);
-    c[ImGuiCol_FrameBgHovered] = A(kPurple, 0.30f);
-    c[ImGuiCol_FrameBgActive] = A(kPurple, 0.42f);
+    c[ImGuiCol_Border] = A(kPurple, 0.55f);
+    c[ImGuiCol_FrameBg] = A(kBlue, 0.10f);
+    c[ImGuiCol_FrameBgHovered] = A(kBlue, 0.16f);
+    c[ImGuiCol_FrameBgActive] = A(kBlue, 0.22f);
     c[ImGuiCol_TitleBg] = kBg;
     c[ImGuiCol_TitleBgActive] = kPanel;
     c[ImGuiCol_CheckMark] = kGreen;
-    c[ImGuiCol_SliderGrab] = kGreen;
-    c[ImGuiCol_SliderGrabActive] = kBlue;
-    c[ImGuiCol_Button] = A(kPurple, 0.35f);
-    c[ImGuiCol_ButtonHovered] = A(kPurple, 0.55f);
-    c[ImGuiCol_ButtonActive] = A(kBlue, 0.65f);
-    c[ImGuiCol_Header] = A(kBlue, 0.25f);
-    c[ImGuiCol_HeaderHovered] = A(kBlue, 0.40f);
-    c[ImGuiCol_HeaderActive] = A(kBlue, 0.55f);
+    c[ImGuiCol_SliderGrab] = kBlue;
+    c[ImGuiCol_SliderGrabActive] = kGreen;
+    c[ImGuiCol_Button] = A(kBlue, 0.10f);
+    c[ImGuiCol_ButtonHovered] = A(kGreen, 0.25f);
+    c[ImGuiCol_ButtonActive] = A(kGreen, 0.45f);
+    c[ImGuiCol_Header] = A(kGreen, 0.18f);
+    c[ImGuiCol_HeaderHovered] = A(kGreen, 0.28f);
+    c[ImGuiCol_HeaderActive] = A(kGreen, 0.40f);
     c[ImGuiCol_Separator] = A(kPurple, 0.6f);
     c[ImGuiCol_ScrollbarBg] = A(kBg, 0.6f);
     c[ImGuiCol_ScrollbarGrab] = A(kPurple, 0.8f);
@@ -87,38 +87,68 @@ void ApplyStyle(float s) {
 // ---- widgets ---------------------------------------------------------------------------------------------------
 
 void SectionTitle(const char *t, ImVec4 col = kBlue) {
+    (void)col;
     ImGui::Spacing();
-    ImGui::TextColored(col, "%s", t);
+    ImGui::PushStyleColor(ImGuiCol_Text, A(kGreen, 0.95f));
+    ImGui::TextUnformatted(t);
+    ImGui::PopStyleColor();
     ImDrawList *dl = ImGui::GetWindowDrawList();
     ImVec2 p = ImGui::GetCursorScreenPos();
     float w = ImGui::GetContentRegionAvail().x;
-    dl->AddRectFilledMultiColor(ImVec2(p.x, p.y - 4 * g_scale), ImVec2(p.x + w, p.y - 2 * g_scale), U(kGreen),
-                                U(kBlue), U(kPurple), U(kPurple));
+    dl->AddRectFilled(ImVec2(p.x, p.y - 3 * g_scale), ImVec2(p.x + w, p.y - 2 * g_scale), U(A(kPurple, 0.6f)));
 }
 
+// A full-width row: label on the left, "<  On  >" style value on the right. The whole row is the tap target.
 bool Toggle(const char *label, bool *v) {
-    ImGui::PushStyleColor(ImGuiCol_Text, *v ? kGreen : kText);
-    bool r = ImGui::Checkbox(label, v);
-    ImGui::PopStyleColor();
-    return r;
+    ImGui::PushID(label);
+    const float w = ImGui::GetContentRegionAvail().x, h = 46.0f * g_scale;
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const bool clicked = ImGui::InvisibleButton("##row", ImVec2(w, h));
+    if (clicked) *v = !*v;
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    if (ImGui::IsItemActive() || ImGui::IsItemHovered())
+        dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), U(A(kBlue, ImGui::IsItemActive() ? 0.12f : 0.06f)), 8 * g_scale);
+    const float ty = p.y + (h - ImGui::GetFontSize()) * 0.5f;
+    dl->AddText(ImVec2(p.x + 12 * g_scale, ty), U(kText), label);
+    const char *val = *v ? "On" : "Off";
+    const ImVec2 vs = ImGui::CalcTextSize(val);
+    const float cx = p.x + w - 70 * g_scale;
+    dl->AddText(ImVec2(cx - vs.x * 0.5f, ty), U(*v ? kGreen : A(kText, 0.5f)), val);
+    dl->AddText(ImVec2(cx - 42 * g_scale, ty), U(A(kText, 0.4f)), "<");
+    dl->AddText(ImVec2(cx + 36 * g_scale, ty), U(A(kText, 0.4f)), ">");
+    if (*v) dl->AddRectFilled(ImVec2(p.x, p.y + 8 * g_scale), ImVec2(p.x + 3 * g_scale, p.y + h - 8 * g_scale), U(kGreen));
+    ImGui::PopID();
+    return clicked;
 }
 
 bool Slider(const char *label, float *v, float lo, float hi, const char *fmt = "%.2f") {
-    ImGui::SetNextItemWidth(-1);
-    char id[96];
-    snprintf(id, sizeof(id), "%s##s", label);
+    ImGui::PushID(label);
+    const float w = ImGui::GetContentRegionAvail().x;
+    ImGui::AlignTextToFramePadding();
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 12 * g_scale);
     ImGui::TextUnformatted(label);
+    ImGui::SameLine(w * 0.46f);
     ImGui::SetNextItemWidth(-1);
-    snprintf(id, sizeof(id), "##%s", label);
-    return ImGui::SliderFloat(id, v, lo, hi, fmt);
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, A(kBlue, 0.14f));
+    const bool r = ImGui::SliderFloat("##v", v, lo, hi, fmt);
+    ImGui::PopStyleColor();
+    ImGui::PopID();
+    return r;
 }
 
 bool SliderI(const char *label, int *v, int lo, int hi) {
-    char id[96];
+    ImGui::PushID(label);
+    const float w = ImGui::GetContentRegionAvail().x;
+    ImGui::AlignTextToFramePadding();
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 12 * g_scale);
     ImGui::TextUnformatted(label);
+    ImGui::SameLine(w * 0.46f);
     ImGui::SetNextItemWidth(-1);
-    snprintf(id, sizeof(id), "##%s", label);
-    return ImGui::SliderInt(id, v, lo, hi);
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, A(kBlue, 0.14f));
+    const bool r = ImGui::SliderInt("##v", v, lo, hi);
+    ImGui::PopStyleColor();
+    ImGui::PopID();
+    return r;
 }
 
 #define SL(name, label) Slider(label, &s.name, Settings::Lo_##name, Settings::Hi_##name)
@@ -330,7 +360,7 @@ void PageSystem(Settings::Data &s) {
     if (ImGui::Button("Save settings", ImVec2(-1, 56 * g_scale))) {
         if (Settings::Save()) g_saveFlash = 180;
     }
-    if (g_saveFlash > 0) { g_saveFlash--; ImGui::TextColored(kGreen, "Saved to MOJFX.ini"); }
+    if (g_saveFlash > 0) { g_saveFlash--; ImGui::TextColored(kGreen, "Saved to AQA.MOJ/MOJFX.ini"); }
     if (ImGui::Button("Reset to defaults", ImVec2(-1, 48 * g_scale))) Settings::ApplyPreset(Settings::PRESET_BALANCED);
 
     SectionTitle("INTERFACE", kBlue);
@@ -345,7 +375,7 @@ void PageSystem(Settings::Data &s) {
 
     SectionTitle("INFO", kGreen);
     PostFx::Stats st = PostFx::GetStats();
-    ImGui::Text("AQA-MOJ v6  -  libMOJFX");
+    ImGui::Text("AQA-MOJ v7  -  libMOJFX");
     ImGui::Text("Resolution: %d x %d", st.width, st.height);
     ImGui::Text("FPS: %.0f   Frame: %.1f ms", st.fps, st.frameMs);
     ImGui::Text("Post-FX cost (CPU): %.2f ms", st.fxMs);
@@ -421,40 +451,65 @@ bool DrawLauncher() {
 
 void DrawMenu(Settings::Data &s) {
     const float W = (float)RsGlobal.maximumWidth, H = (float)RsGlobal.maximumHeight;
-    ImGui::SetNextWindowSize(ImVec2(std::min(W * 0.78f, 880.0f * g_scale), std::min(H * 0.86f, 560.0f * g_scale)),
+    ImGui::SetNextWindowSize(ImVec2(std::min(W * 0.62f, 760.0f * g_scale), std::min(H * 0.92f, 620.0f * g_scale)),
                              ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowPos(ImVec2(W * 0.5f, H * 0.5f), ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.5f));
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, A(kBg, s.uiOpacity));
+    ImGui::SetNextWindowPos(ImVec2(W * 0.04f, H * 0.5f), ImGuiCond_FirstUseEver, ImVec2(0.0f, 0.5f));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, A(kBg, std::max(0.55f, s.uiOpacity)));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18 * g_scale, 14 * g_scale));
     bool open = g_open;
-    if (ImGui::Begin("AQA-MOJ v6###moj_menu", &open, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings)) {
+    if (ImGui::Begin("AQA-MOJ v7###moj_menu", nullptr,
+                     ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings |
+                         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
         g_menuPos = ImGui::GetWindowPos();
         g_menuSize = ImGui::GetWindowSize();
         g_haveMenuRect = true;
-
-        // header glow strip
         ImDrawList *dl = ImGui::GetWindowDrawList();
-        ImVec2 wp = ImGui::GetWindowPos();
-        dl->AddRectFilledMultiColor(ImVec2(wp.x + 14 * g_scale, wp.y + ImGui::GetFrameHeight() + 2),
-                                    ImVec2(wp.x + g_menuSize.x - 14 * g_scale, wp.y + ImGui::GetFrameHeight() + 5),
-                                    U(kGreen), U(kBlue), U(kPurple), U(kPurple));
+        const ImVec2 wp = ImGui::GetWindowPos();
+        const float innerW = ImGui::GetContentRegionAvail().x;
 
-        const float side = 150.0f * g_scale;
-        ImGui::BeginChild("##side", ImVec2(side, 0), true);
-        const ImVec4 pageCol[] = {kGreen, kBlue, kPurple, kGreen, kBlue, kPurple};
-        for (int i = 0; i < 6; i++) {
-            const bool sel = g_page == i;
-            ImGui::PushStyleColor(ImGuiCol_Button, sel ? A(pageCol[i], 0.30f) : A(kPurple, 0.12f));
-            ImGui::PushStyleColor(ImGuiCol_Text, sel ? pageCol[i] : kText);
-            ImGui::PushStyleColor(ImGuiCol_Border, sel ? pageCol[i] : A(kPurple, 0.3f));
-            if (ImGui::Button(kPages[i], ImVec2(-1, 56 * g_scale))) g_page = i;
-            ImGui::PopStyleColor(3);
+        // header: logo badge, title, close button
+        {
+            const float bs = 54.0f * g_scale;
+            const ImVec2 c0 = ImGui::GetCursorScreenPos();
+            dl->AddRectFilled(c0, ImVec2(c0.x + bs, c0.y + bs), U(A(kGreen, 0.14f)), 12 * g_scale);
+            dl->AddRect(c0, ImVec2(c0.x + bs, c0.y + bs), U(kGreen), 12 * g_scale, 0, 2.0f * g_scale);
+            const ImVec2 ts = ImGui::CalcTextSize("MOJ");
+            dl->AddText(ImVec2(c0.x + (bs - ts.x) * 0.5f, c0.y + (bs - ts.y) * 0.5f), U(kGreen), "MOJ");
+            dl->AddText(ImVec2(c0.x + bs + 14 * g_scale, c0.y + 2 * g_scale), U(kText), "AQA-MOJ Gfx");
+            dl->AddText(ImVec2(c0.x + bs + 14 * g_scale, c0.y + 6 * g_scale + ImGui::GetFontSize()), U(A(kText, 0.5f)),
+                        "Graphics  -  v7.0");
+            ImGui::SetCursorScreenPos(ImVec2(c0.x + innerW - bs, c0.y));
+            ImGui::PushStyleColor(ImGuiCol_Button, A(kBlue, 0.12f));
+            if (ImGui::Button("X", ImVec2(bs, bs))) open = false;
+            ImGui::PopStyleColor();
+            ImGui::SetCursorScreenPos(ImVec2(c0.x, c0.y + bs + 10 * g_scale));
         }
-        ImGui::Spacing();
-        Toggle("Master", &s.masterOn);
-        ImGui::EndChild();
 
-        ImGui::SameLine();
-        ImGui::BeginChild("##page", ImVec2(0, 0), true);
+        // tab row with an underline on the selected tab
+        {
+            const float tabH = 40.0f * g_scale;
+            float x = ImGui::GetCursorScreenPos().x;
+            const float y = ImGui::GetCursorScreenPos().y;
+            const float gap = 6.0f * g_scale;
+            for (int i = 0; i < 6; i++) {
+                const ImVec2 ts = ImGui::CalcTextSize(kPages[i]);
+                const float tw = ts.x + 26 * g_scale;
+                ImGui::SetCursorScreenPos(ImVec2(x, y));
+                ImGui::PushID(i);
+                if (ImGui::InvisibleButton("##tab", ImVec2(tw, tabH))) g_page = i;
+                ImGui::PopID();
+                const bool sel = g_page == i;
+                dl->AddText(ImVec2(x + 13 * g_scale, y + (tabH - ts.y) * 0.5f), U(sel ? kText : A(kText, 0.45f)), kPages[i]);
+                if (sel) dl->AddRectFilled(ImVec2(x + 6 * g_scale, y + tabH - 3 * g_scale), ImVec2(x + tw - 6 * g_scale, y + tabH), U(kGreen));
+                x += tw + gap;
+            }
+            dl->AddRectFilled(ImVec2(wp.x + 18 * g_scale, y + tabH), ImVec2(wp.x + g_menuSize.x - 18 * g_scale, y + tabH + 1),
+                              U(A(kPurple, 0.5f)));
+            ImGui::SetCursorScreenPos(ImVec2(wp.x + 18 * g_scale, y + tabH + 8 * g_scale));
+        }
+
+        const float footH = 64.0f * g_scale;
+        ImGui::BeginChild("##page", ImVec2(0, ImGui::GetContentRegionAvail().y - footH), false);
         // finger-drag scrolling on empty space (ImGui only scrolls by scrollbar otherwise)
         if (ImGui::IsWindowHovered() && !ImGui::IsAnyItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 6.0f))
             ImGui::SetScrollY(ImGui::GetScrollY() - ImGui::GetIO().MouseDelta.y);
@@ -467,10 +522,24 @@ void DrawMenu(Settings::Data &s) {
         default: PageSystem(s); break;
         }
         ImGui::EndChild();
+
+        // footer: master switch, save, reset
+        ImGui::Separator();
+        const float bw = 140.0f * g_scale, bh = 46.0f * g_scale;
+        ImGui::BeginGroup();
+        ImGui::AlignTextToFramePadding();
+        ImGui::Checkbox("Master", &s.masterOn);
+        ImGui::EndGroup();
+        ImGui::SameLine(innerW - 2 * bw - 10 * g_scale);
+        if (ImGui::Button("SAVE", ImVec2(bw, bh))) { if (Settings::Save()) g_saveFlash = 180; }
+        ImGui::SameLine();
+        if (ImGui::Button("RESET", ImVec2(bw, bh))) Settings::ApplyPreset(Settings::PRESET_BALANCED);
+        if (g_saveFlash > 0) { g_saveFlash--; }
     } else {
         g_haveMenuRect = false;
     }
     ImGui::End();
+    ImGui::PopStyleVar();
     ImGui::PopStyleColor();
     g_open = open;
 }
